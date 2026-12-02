@@ -151,6 +151,43 @@ __attribute__((noinline, unused)) static void axpy(long m, const qd_real &temp, 
         C[m4 + k] = C[m4 + k] + temp * A[m4 + k];
 }
 
+/* Added 2026-12-02: the inner statements of Rtrsm's Right/Lower/Transpose branch (the panel
+   solve of the lower blocked Cholesky) and of its Left/Lower/NoTranspose branch (Rtrsm_omp):
+
+        B[i] = B[i] - temp * X[i]      QD: B[i] + (-(temp * X[i])), negation exact
+        B[i] = temp * B[i] */
+__attribute__((noinline, unused)) static void axmy(long m, const qd_real &temp, const qd_real *X, qd_real *B) {
+    const Q t = broadcast(temp);
+    const long m4 = m & ~3L;
+    long i = 0;
+    for (; i + 8 <= m4; i += 8) {
+        const Q r0 = q_add(load(B + i), q_neg(q_mul(t, load(X + i))));
+        const Q r1 = q_add(load(B + i + 4), q_neg(q_mul(t, load(X + i + 4))));
+        store(B + i, r0);
+        store(B + i + 4, r1);
+    }
+    if (i < m4)
+        store(B + i, q_add(load(B + i), q_neg(q_mul(t, load(X + i)))));
+    for (long k = 0; k < (m & 3); k++)
+        B[m4 + k] = B[m4 + k] - temp * X[m4 + k];
+}
+
+__attribute__((noinline, unused)) static void scale(long m, const qd_real &temp, qd_real *B) {
+    const Q t = broadcast(temp);
+    const long m4 = m & ~3L;
+    long i = 0;
+    for (; i + 8 <= m4; i += 8) {
+        const Q r0 = q_mul(t, load(B + i));
+        const Q r1 = q_mul(t, load(B + i + 4));
+        store(B + i, r0);
+        store(B + i + 4, r1);
+    }
+    if (i < m4)
+        store(B + i, q_mul(t, load(B + i)));
+    for (long k = 0; k < (m & 3); k++)
+        B[m4 + k] = temp * B[m4 + k];
+}
+
 } // namespace avx2
 } // namespace qd_simd
 #pragma GCC pop_options
@@ -169,6 +206,31 @@ __attribute__((unused)) static inline void axpy(long m, const qd_real &temp, con
 #endif
     for (long i = 0; i < m; i++)
         C[i] = C[i] + temp * A[i];
+}
+
+/* B[i] = B[i] - temp * X[i] for i in [0, m), with the same results as that loop.
+   X and B must not overlap; temp may be an element of B outside [B, B + m). */
+__attribute__((unused)) static inline void axmy(long m, const qd_real &temp, const qd_real *X, qd_real *B) {
+#if QD_SIMD_HAVE_AVX2
+    if (m >= 4 && level() >= 2) {
+        avx2::axmy(m, temp, X, B);
+        return;
+    }
+#endif
+    for (long i = 0; i < m; i++)
+        B[i] = B[i] - temp * X[i];
+}
+
+/* B[i] = temp * B[i] for i in [0, m), with the same results as that loop. */
+__attribute__((unused)) static inline void scale(long m, const qd_real &temp, qd_real *B) {
+#if QD_SIMD_HAVE_AVX2
+    if (m >= 4 && level() >= 2) {
+        avx2::scale(m, temp, B);
+        return;
+    }
+#endif
+    for (long i = 0; i < m; i++)
+        B[i] = temp * B[i];
 }
 
 } // namespace qd_simd

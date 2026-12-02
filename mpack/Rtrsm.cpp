@@ -75,6 +75,8 @@ The matrix X is overwritten on B.
 */
 
 #include <mblas_qd.h>
+/* MODIFIED from upstream (LGPL-3 4a notice), 2026-12-02, sdpa-qd-omp-simd: the inner loops of the Right/Lower/Transpose and Left/Lower/NoTranspose branches replaced by qd_simd::axmy and qd_simd::scale, which give the same results (see qd_simd.h). */
+#include "qd_simd.h"
 
 void
 Rtrsm(const char *side, const char *uplo, const char *transa, const char *diag,
@@ -158,20 +160,14 @@ Rtrsm(const char *side, const char *uplo, const char *transa, const char *diag,
 	    } else {
 		for (mpackint j = 0; j < n; j++) {
 		    if (alpha != One) {
-			for (mpackint i = 0; i < m; i++) {
-			    B[i + j * ldb] = alpha * B[i + j * ldb];
-			}
+			qd_simd::scale(m, alpha, &B[j * ldb]);
 		    }
 		    for (mpackint k = 0; k < m; k++) {
 			if (B[k + j * ldb] != Zero) {
 			    if (nounit)
 				B[k + j * ldb] =
 				    B[k + j * ldb] / A[k + k * lda];
-			    for (mpackint i = k + 1; i < m; i++) {
-				B[i + j * ldb] =
-				    B[i + j * ldb] - B[k + j * ldb] * A[i +
-				    k * lda];
-			    }
+			    qd_simd::axmy(m - k - 1, B[k + j * ldb], &A[k + 1 + k * lda], &B[k + 1 + j * ldb]);
 			}
 		    }
 		}
@@ -283,23 +279,16 @@ Rtrsm(const char *side, const char *uplo, const char *transa, const char *diag,
 		for (mpackint k = 0; k < n; k++) {
 		    if (nounit) {
 			temp = One / A[k + k * lda];
-			for (mpackint i = 0; i < m; i++) {
-			    B[i + k * ldb] = temp * B[i + k * ldb];
-			}
+			qd_simd::scale(m, temp, &B[k * ldb]);
 		    }
 		    for (mpackint j = k + 1; j < n; j++) {
 			if (A[j + k * lda] != Zero) {
 			    temp = A[j + k * lda];
-			    for (mpackint i = 0; i < m; i++) {
-				B[i + j * ldb] =
-				    B[i + j * ldb] - temp * B[i + k * ldb];
-			    }
+			    qd_simd::axmy(m, temp, &B[k * ldb], &B[j * ldb]);
 			}
 		    }
 		    if (alpha != One) {
-			for (mpackint i = 0; i < m; i++) {
-			    B[i + k * ldb] = alpha * B[i + k * ldb];
-			}
+			qd_simd::scale(m, alpha, &B[k * ldb]);
 		    }
 		}
 	    }

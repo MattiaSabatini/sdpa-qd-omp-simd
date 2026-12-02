@@ -95,6 +95,19 @@ int main() {
         qd_simd::axpy(m, temp, A.data(), got.data());
         for (long i = 0; i < m; i++) want[i] = want[i] + temp * A[i];
         check("axpy", m, got, want);
+
+        // B - temp*X cancels when B = temp*X
+        for (long i = 0; i < m; i++)
+            if (I(0, 7) == 0) C[i] = temp * A[i];
+        got = C; want = C;
+        qd_simd::axmy(m, temp, A.data(), got.data());
+        for (long i = 0; i < m; i++) want[i] = want[i] - temp * A[i];
+        check("axmy", m, got, want);
+
+        got = C; want = C;
+        qd_simd::scale(m, temp, got.data());
+        for (long i = 0; i < m; i++) want[i] = temp * want[i];
+        check("scale", m, got, want);
     }
     std::printf("%ld cases, %ld different\n", cases, failures);
     return failures != 0;

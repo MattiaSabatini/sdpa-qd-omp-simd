@@ -127,6 +127,8 @@ The matrix X is overwritten on B.
  * construction rather than by a private() clause that could drift from them.
  */
 #include <mblas_qd.h>
+/* MODIFIED from upstream (LGPL-3 4a notice), 2026-12-02, sdpa-qd-omp-simd: the inner loops replaced by qd_simd::scale and qd_simd::axmy, which give the same results (see qd_simd.h). */
+#include "qd_simd.h"
 #include "mpack_omp_tuning.h"
 #ifdef _OPENMP
 #include <omp.h>
@@ -186,18 +188,13 @@ Rtrsm_omp(const char *side, const char *uplo, const char *transa,
 #pragma omp parallel for schedule(dynamic, 1) num_threads(nthreads < (int)n ? nthreads : (int)n)
     for (mpackint j = 0; j < n; j++) {
 	if (alpha != One) {
-	    for (mpackint i = 0; i < m; i++) {
-		B[i + j * ldb] = alpha * B[i + j * ldb];
-	    }
+	    qd_simd::scale(m, alpha, &B[j * ldb]);
 	}
 	for (mpackint k = 0; k < m; k++) {
 	    if (B[k + j * ldb] != Zero) {
 		if (nounit)
 		    B[k + j * ldb] = B[k + j * ldb] / A[k + k * lda];
-		for (mpackint i = k + 1; i < m; i++) {
-		    B[i + j * ldb] =
-			B[i + j * ldb] - B[k + j * ldb] * A[i + k * lda];
-		}
+		qd_simd::axmy(m - k - 1, B[k + j * ldb], &A[k + 1 + k * lda], &B[k + 1 + j * ldb]);
 	    }
 	}
     }
