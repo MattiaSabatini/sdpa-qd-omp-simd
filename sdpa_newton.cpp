@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307 USA
 /* MODIFIED from upstream (GPLv2 2a notice), 2026-08-04: rename rgemm_owns_block -> prefer_serial_block; remove copied DD timings and the claim that qd's Rgemm threads. See git log. */
 /* MODIFIED from upstream (GPLv2 2a notice), 2026-08-05: comments updated for mpack's new threaded Rgemm NN kernel; remaining copied DD timings removed. See git log. */
 /* MODIFIED from upstream (GPLv2 2a notice), 2026-08-05: the dense Schur complement bMat is built in its LOWER TRIANGLE ONLY; the strict upper half was accumulated every iteration and never read. See git log. */
+/* MODIFIED from upstream (GPLv2 2a notice), 2026-12-02, sdpa-qd-omp-simd: calF3 skips the qd_real product for coefficients +1/-1 with an exact substitute (unitMul). See the comment above calF3 and git log. */
 #include <sdpa_newton.h>
 #include <sdpa_parts.h>
 #include <vector>
@@ -1050,6 +1051,43 @@ void Newton::calF2(qd_real& ret,
   } // end of switch
 }
 
+/* MODIFIED from upstream (GPLv2 2a notice), 2026-12-02, sdpa-qd-omp-simd: exact unit-coefficient shortcut in calF3.
+
+   Moment relaxations have almost exclusively +1/-1 constraint coefficients.  Let
+   a = (u, 0, 0, 0) with u = +1 or -1 (the zeros of either sign) and let z have four nonzero
+   finite components.  QD's sloppy product a*z (qd_real::sloppy_mul) then evaluates to
+   renorm(u*z0, u*z1, u*z2, u*z3, +0) BIT FOR BIT:
+     - two_prod(u, z_i) = (u*z_i, +0): multiplying by +-1 is exact, and the error term is an
+       exact zero, +0 under round-to-nearest (Dekker's split or an FMA alike);
+     - the products with a's zero components are signed zeros, with error +0;
+     - in the three_sum / two_sum network every sum is (nonzero) + (zero) or (zero) + (zero),
+       which returns the nonzero operand and an error term that is exactly +0 whatever the
+       signs of the zeros, so p1 = u*z1, s0 = u*z2, s1 = +0 + (u*z3 + zeros) = u*z3 and s2 = +0;
+     - sloppy_mul ends with renorm(p0, p1, s0, s1, s2) = renorm(u*z0, u*z1, u*z2, u*z3, +0).
+   unitMul() calls the same qd::renorm on those operands, so it returns the same bits without
+   the six two_prods and the accumulation network.  When a component of z is zero or not
+   finite, or the coefficient is anything else, it takes the original product.  Checked on
+   4e7 random and edge-case z with both two_prod variants, and by SDPA_STATE_DIGEST. */
+static inline int unitKind(const qd_real &v) {
+    if (v[1] == 0.0 && v[2] == 0.0 && v[3] == 0.0) {
+        if (v[0] == 1.0) return 1;
+        if (v[0] == -1.0) return -1;
+    }
+    return 0;
+}
+static inline qd_real unitMul(int kind, const qd_real &v, const qd_real &z) {
+    double c0 = z[0], c1 = z[1], c2 = z[2], c3 = z[3];
+    if (kind == 0 || c0 == 0.0 || c1 == 0.0 || c2 == 0.0 || c3 == 0.0
+        || !std::isfinite(c0) || !std::isfinite(c1) || !std::isfinite(c2) || !std::isfinite(c3))
+        return v * z;
+    if (kind < 0) {
+        c0 = -c0; c1 = -c1; c2 = -c2; c3 = -c3;
+    }
+    double c4 = 0.0;
+    qd::renorm(c0, c1, c2, c3, c4);
+    return qd_real(c0, c1, c2, c3);
+}
+
 void Newton::calF3(qd_real& ret,
 		    DenseMatrix& F, DenseMatrix& G,
 		    DenseMatrix& X, DenseMatrix& invZ,
@@ -1063,21 +1101,23 @@ void Newton::calF3(qd_real& ret,
     int alpha = Aj.row_index[index1];
     int beta  = Aj.column_index[index1];
     qd_real value1 = Aj.sp_ele[index1];
+    const int kind1 = unitKind(value1);
     sum = 0.0;
     for (int index2=0; index2<Ai.NonZeroCount; ++index2) {
       int gamma = Ai.row_index[index2];
       int delta  = Ai.column_index[index2];
       qd_real value2 = Ai.sp_ele[index2];
-      qd_real plu = value2*invZ.de_ele[delta+invZ.nCol*beta]
+      const int kind2 = unitKind(value2);
+      qd_real plu = unitMul(kind2, value2, invZ.de_ele[delta+invZ.nCol*beta])
         * X.de_ele[alpha+X.nCol*gamma];
       sum += plu;
       if (gamma!=delta) {
-        qd_real plu2 = value2*invZ.de_ele[gamma+invZ.nCol*beta]
+        qd_real plu2 = unitMul(kind2, value2, invZ.de_ele[gamma+invZ.nCol*beta])
           * X.de_ele[alpha+X.nCol*delta];
         sum += plu2;
       }
     }
-    ret += value1*sum;
+    ret += unitMul(kind1, value1, sum);
     if (alpha==beta) {
       continue;
     }
@@ -1086,16 +1126,17 @@ void Newton::calF3(qd_real& ret,
       int gamma = Ai.row_index[index2];
       int delta  = Ai.column_index[index2];
       qd_real value2 = Ai.sp_ele[index2];
-      qd_real plu = value2*invZ.de_ele[delta+invZ.nCol*alpha]
+      const int kind2 = unitKind(value2);
+      qd_real plu = unitMul(kind2, value2, invZ.de_ele[delta+invZ.nCol*alpha])
         * X.de_ele[beta+X.nCol*gamma];
       sum += plu;
       if (gamma!=delta) {
-        qd_real plu2 = value2*invZ.de_ele[gamma+invZ.nCol*alpha]
+        qd_real plu2 = unitMul(kind2, value2, invZ.de_ele[gamma+invZ.nCol*alpha])
           * X.de_ele[beta+X.nCol*delta];
         sum += plu2;
       }
     }
-    ret += value1*sum;
+    ret += unitMul(kind1, value1, sum);
   } // end of 'for (index1)'
   return;
 }
