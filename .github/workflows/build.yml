@@ -300,6 +300,7 @@ jobs:
             -I./mpack -I/usr/include tests/qd_simd_check.cpp -L/usr/lib/x86_64-linux-gnu -lqd -o /tmp/qd_simd_check
           /tmp/qd_simd_check | tee /tmp/qd_simd_check.log
           grep -q '^SIMD level [1-9]' /tmp/qd_simd_check.log || { echo "FAIL: no SIMD path on this runner" >&2; exit 1; }
+          SDPA_SIMD=2 /tmp/qd_simd_check | grep -E '^SIMD level|cases'
           SDPA_SIMD=0 /tmp/qd_simd_check > /dev/null
       # MODIFIED from upstream (GPLv2 2a notice), 2026-12-02, sdpa-qd-omp-simd: new step.
       # configure appends --enable-fp-contract's flag to CXXFLAGS, so "make CXXFLAGS=..."

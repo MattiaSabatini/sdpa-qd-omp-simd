@@ -32,6 +32,12 @@
    x86-64; SDPA_SIMD=0 forces the original scalar loops.  Comparing SDPA_STATE_DIGEST with
    and without it on one machine checks the claim.
 
+   AVX-512 (added 2026-12-02).  On CPUs with AVX-512F the same kernels run eight elements
+   at a time: the namespace qd_simd::avx512 includes the same qd_simd_ops.inc with 512-bit
+   vectors and mask registers, so every lane executes the same binary64 sequence as an AVX2
+   lane, and hence as QD's scalar code; only the vector width and the (de)interleaving
+   shuffles differ.
+
    OUT OF LINE.  The kernel entry points are noinline, so every instruction of a kernel stays
    under the kernel's own symbol, where the CI contraction guard can find it. */
 #ifndef QD_SIMD_H
@@ -49,15 +55,20 @@
 namespace qd_simd {
 
 #if QD_SIMD_HAVE_AVX2
-/* Run-time SIMD level: 0 = scalar, 2 = AVX2+FMA.  SDPA_SIMD=0 forces the scalar loops. */
+/* Run-time SIMD level: 0 = scalar, 2 = AVX2+FMA, 5 = AVX-512F (added 2026-12-02).
+   SDPA_SIMD=0 forces the scalar loops and SDPA_SIMD=2 caps the level at AVX2, so one binary
+   on one machine can run all three paths and compare their SDPA_STATE_DIGEST. */
 __attribute__((unused)) static inline int level() {
     static int state = -1;          // benign race: every thread computes the same value
     if (state < 0) {
         const char *e = getenv("SDPA_SIMD");
         __builtin_cpu_init();
         int l = 0;
-        if (!(e != NULL && e[0] == '0') && __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma"))
+        if (!(e != NULL && e[0] == '0') && __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) {
             l = 2;
+            if (!(e != NULL && e[0] == '2') && __builtin_cpu_supports("avx512f"))
+                l = 5;
+        }
         state = l;
     }
     return state;
@@ -222,12 +233,153 @@ __attribute__((noinline, unused)) static void scale(long m, const qd_real &temp,
 #pragma GCC pop_options
 #endif
 
+/* Added 2026-12-02: the AVX-512F kernels.  Same qd_simd_ops.inc, eight lanes, mask registers.
+   Only AVX-512F instructions are used (no DQ/BW/VL), so every AVX-512 CPU runs them. */
+#if QD_SIMD_HAVE_AVX2
+#pragma GCC push_options
+#pragma GCC target("avx512f,avx2,fma")
+#pragma GCC optimize("fp-contract=off")
+namespace qd_simd {
+namespace avx512 {
+
+typedef __m512d V;
+typedef __mmask8 M;
+
+static inline V v_add(V a, V b) { return _mm512_add_pd(a, b); }
+static inline V v_sub(V a, V b) { return _mm512_sub_pd(a, b); }
+static inline V v_mul(V a, V b) { return _mm512_mul_pd(a, b); }
+static inline V v_fms(V a, V b, V c) { return _mm512_fmsub_pd(a, b, c); }
+static inline V v_neg(V a) {                                // sign flip, like the scalar -x
+    return _mm512_castsi512_pd(_mm512_xor_epi64(_mm512_castpd_si512(a), _mm512_set1_epi64((long long)0x8000000000000000ULL)));
+}
+static inline V v_zero() { return _mm512_setzero_pd(); }
+static inline V v_abs(V x) {
+    return _mm512_castsi512_pd(_mm512_and_epi64(_mm512_castpd_si512(x), _mm512_set1_epi64(0x7fffffffffffffffLL)));
+}
+static inline M m_ne0(V x) { return _mm512_cmp_pd_mask(x, _mm512_setzero_pd(), _CMP_NEQ_UQ); }
+static inline M m_isinf(V x) { return _mm512_cmp_pd_mask(v_abs(x), _mm512_set1_pd(__builtin_inf()), _CMP_EQ_OQ); }
+static inline V v_sel(M m, V a, V b) { return _mm512_mask_blend_pd(m, a, b); }   // b where m
+static inline M m_and(M a, M b) { return (M)(a & b); }
+static inline M m_or(M a, M b) { return (M)(a | b); }
+static inline M m_not(M a) { return (M)~a; }
+
+#include "qd_simd_ops.inc"
+
+/* Eight qd_real as four rows of two (r_k holds elements 2k and 2k+1) to one vector per
+   component, and back.  The two-source permutation below is its own inverse. */
+static inline void deinterleave(V &r0, V &r1, V &r2, V &r3) {
+    const __m512i i0 = _mm512_set_epi64(13, 9, 5, 1, 12, 8, 4, 0);
+    const __m512i i1 = _mm512_set_epi64(15, 11, 7, 3, 14, 10, 6, 2);
+    const V t0 = _mm512_permutex2var_pd(r0, i0, r1), t1 = _mm512_permutex2var_pd(r0, i1, r1);
+    const V u0 = _mm512_permutex2var_pd(r2, i0, r3), u1 = _mm512_permutex2var_pd(r2, i1, r3);
+    r0 = _mm512_shuffle_f64x2(t0, u0, 0x44);
+    r1 = _mm512_shuffle_f64x2(t0, u0, 0xEE);
+    r2 = _mm512_shuffle_f64x2(t1, u1, 0x44);
+    r3 = _mm512_shuffle_f64x2(t1, u1, 0xEE);
+}
+static inline void interleave(V &c0, V &c1, V &c2, V &c3) {
+    const __m512i i0 = _mm512_set_epi64(13, 9, 5, 1, 12, 8, 4, 0);
+    const __m512i i1 = _mm512_set_epi64(15, 11, 7, 3, 14, 10, 6, 2);
+    const V t0 = _mm512_shuffle_f64x2(c0, c1, 0x44), u0 = _mm512_shuffle_f64x2(c0, c1, 0xEE);
+    const V t1 = _mm512_shuffle_f64x2(c2, c3, 0x44), u1 = _mm512_shuffle_f64x2(c2, c3, 0xEE);
+    c0 = _mm512_permutex2var_pd(t0, i0, t1);
+    c1 = _mm512_permutex2var_pd(t0, i1, t1);
+    c2 = _mm512_permutex2var_pd(u0, i0, u1);
+    c3 = _mm512_permutex2var_pd(u0, i1, u1);
+}
+static inline Q load(const qd_real *p) {
+    const double *d = reinterpret_cast<const double *>(p);
+    Q q;
+    q.c0 = _mm512_loadu_pd(d);
+    q.c1 = _mm512_loadu_pd(d + 8);
+    q.c2 = _mm512_loadu_pd(d + 16);
+    q.c3 = _mm512_loadu_pd(d + 24);
+    deinterleave(q.c0, q.c1, q.c2, q.c3);
+    return q;
+}
+static inline void store(qd_real *p, Q q) {
+    double *d = reinterpret_cast<double *>(p);
+    interleave(q.c0, q.c1, q.c2, q.c3);
+    _mm512_storeu_pd(d, q.c0);
+    _mm512_storeu_pd(d + 8, q.c1);
+    _mm512_storeu_pd(d + 16, q.c2);
+    _mm512_storeu_pd(d + 24, q.c3);
+}
+static inline Q broadcast(const qd_real &a) {
+    Q q;
+    q.c0 = _mm512_set1_pd(a[0]);
+    q.c1 = _mm512_set1_pd(a[1]);
+    q.c2 = _mm512_set1_pd(a[2]);
+    q.c3 = _mm512_set1_pd(a[3]);
+    return q;
+}
+
+/* C[i] = C[i] + temp * A[i], eight at a time; the last m % 8 elements take the scalar statement. */
+__attribute__((noinline, unused)) static void axpy(long m, const qd_real &temp, const qd_real *A, qd_real *C) {
+    const Q t = broadcast(temp);
+    const long m8 = m & ~7L;
+    long i = 0;
+    for (; i + 16 <= m8; i += 16) {
+        const Q r0 = q_add(load(C + i), q_mul(t, load(A + i)));
+        const Q r1 = q_add(load(C + i + 8), q_mul(t, load(A + i + 8)));
+        store(C + i, r0);
+        store(C + i + 8, r1);
+    }
+    if (i < m8)
+        store(C + i, q_add(load(C + i), q_mul(t, load(A + i))));
+    for (long k = 0; k < (m & 7); k++)
+        C[m8 + k] = C[m8 + k] + temp * A[m8 + k];
+}
+
+/* B[i] = B[i] - temp * X[i]  (QD: B[i] + (-(temp * X[i])), negation exact) */
+__attribute__((noinline, unused)) static void axmy(long m, const qd_real &temp, const qd_real *X, qd_real *B) {
+    const Q t = broadcast(temp);
+    const long m8 = m & ~7L;
+    long i = 0;
+    for (; i + 16 <= m8; i += 16) {
+        const Q r0 = q_add(load(B + i), q_neg(q_mul(t, load(X + i))));
+        const Q r1 = q_add(load(B + i + 8), q_neg(q_mul(t, load(X + i + 8))));
+        store(B + i, r0);
+        store(B + i + 8, r1);
+    }
+    if (i < m8)
+        store(B + i, q_add(load(B + i), q_neg(q_mul(t, load(X + i)))));
+    for (long k = 0; k < (m & 7); k++)
+        B[m8 + k] = B[m8 + k] - temp * X[m8 + k];
+}
+
+/* B[i] = temp * B[i] */
+__attribute__((noinline, unused)) static void scale(long m, const qd_real &temp, qd_real *B) {
+    const Q t = broadcast(temp);
+    const long m8 = m & ~7L;
+    long i = 0;
+    for (; i + 16 <= m8; i += 16) {
+        const Q r0 = q_mul(t, load(B + i));
+        const Q r1 = q_mul(t, load(B + i + 8));
+        store(B + i, r0);
+        store(B + i + 8, r1);
+    }
+    if (i < m8)
+        store(B + i, q_mul(t, load(B + i)));
+    for (long k = 0; k < (m & 7); k++)
+        B[m8 + k] = temp * B[m8 + k];
+}
+
+} // namespace avx512
+} // namespace qd_simd
+#pragma GCC pop_options
+#endif
+
 namespace qd_simd {
 
 /* C[i] = C[i] + temp * A[i] for i in [0, m), with the same results as that loop.
    A and C must not overlap. */
 __attribute__((unused)) static inline void axpy(long m, const qd_real &temp, const qd_real *A, qd_real *C) {
 #if QD_SIMD_HAVE_AVX2
+    if (m >= 8 && level() >= 5) {
+        avx512::axpy(m, temp, A, C);
+        return;
+    }
     if (m >= 4 && level() >= 2) {
         avx2::axpy(m, temp, A, C);
         return;
@@ -241,6 +393,10 @@ __attribute__((unused)) static inline void axpy(long m, const qd_real &temp, con
    X and B must not overlap; temp may be an element of B outside [B, B + m). */
 __attribute__((unused)) static inline void axmy(long m, const qd_real &temp, const qd_real *X, qd_real *B) {
 #if QD_SIMD_HAVE_AVX2
+    if (m >= 8 && level() >= 5) {
+        avx512::axmy(m, temp, X, B);
+        return;
+    }
     if (m >= 4 && level() >= 2) {
         avx2::axmy(m, temp, X, B);
         return;
@@ -253,6 +409,10 @@ __attribute__((unused)) static inline void axmy(long m, const qd_real &temp, con
 /* B[i] = temp * B[i] for i in [0, m), with the same results as that loop. */
 __attribute__((unused)) static inline void scale(long m, const qd_real &temp, qd_real *B) {
 #if QD_SIMD_HAVE_AVX2
+    if (m >= 8 && level() >= 5) {
+        avx512::scale(m, temp, B);
+        return;
+    }
     if (m >= 4 && level() >= 2) {
         avx2::scale(m, temp, B);
         return;

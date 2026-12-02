@@ -7,6 +7,7 @@
 /* NEW FILE (LGPL-3; licensed like the mpack/qd_simd.h it tests), 2026-12-02, sdpa-qd-omp-simd.
 
    Build:  g++ -O2 -I./mpack tests/qd_simd_check.cpp -lqd -o qd_simd_check
+   Run it once per SIMD path: as is (the widest the CPU has), SDPA_SIMD=2 (AVX2), SDPA_SIMD=0.
    Every kernel runs on vectors of every length 0..41, from operands drawn to reach every
    branch of qd::renorm (components that are zero, sums that cancel exactly, small
    integers, mixed magnitudes, signed zeros, infinities and NaN), and its output must equal
@@ -83,7 +84,7 @@ int main() {
     if (qd_simd::level() == 0) std::printf("note: no SIMD path on this machine/build; the scalar loops are compared with themselves\n");
 
     for (int rep = 0; rep < 20000; ++rep) {
-        const long m = rep % 42;
+        const long m = rep % 50;
         std::vector<qd_real> A(m), C(m);
         for (long i = 0; i < m; i++) { A[i] = draw(); C[i] = draw(); }
         qd_real temp = draw();
