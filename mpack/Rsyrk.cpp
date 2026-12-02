@@ -75,6 +75,8 @@ in the second case.
 */
 
 #include <mblas_qd.h>
+/* MODIFIED from upstream (LGPL-3 4a notice), 2026-12-02, sdpa-qd-omp-simd: innermost axpy loop replaced by qd_simd::axpy, which gives the same results (see qd_simd.h). */
+#include "qd_simd.h"
 
 void
 Rsyrk(const char *uplo, const char *trans, mpackint n, mpackint k, qd_real alpha,
@@ -165,10 +167,7 @@ Rsyrk(const char *uplo, const char *trans, mpackint n, mpackint k, qd_real alpha
 		for (mpackint l = 0; l < k; l++) {
 		    if (A[j + l * lda] != Zero) {
 			temp = alpha * A[j + l * lda];
-			for (mpackint i = 0; i <= j; i++) {
-			    C[i + j * ldc] =
-				C[i + j * ldc] + temp * A[i + l * lda];
-			}
+			qd_simd::axpy(j + 1, temp, &A[l * lda], &C[j * ldc]);
 		    }
 		}
 	    }
@@ -186,10 +185,7 @@ Rsyrk(const char *uplo, const char *trans, mpackint n, mpackint k, qd_real alpha
 		for (mpackint l = 0; l < k; l++) {
 		    if (A[j + l * lda] != Zero) {
 			temp = alpha * A[j + l * lda];
-			for (mpackint i = j; i < n; i++) {
-			    C[i + j * ldc] =
-				C[i + j * ldc] + temp * A[i + l * lda];
-			}
+			qd_simd::axpy(n - j, temp, &A[j + l * lda], &C[j + j * ldc]);
 		    }
 		}
 	    }

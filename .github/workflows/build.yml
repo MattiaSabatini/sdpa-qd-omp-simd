@@ -287,6 +287,21 @@ jobs:
             echo "FAIL: comparison cannot detect a changed matrix row" >&2; exit 1
           fi
       # MODIFIED from upstream (GPLv2 2a notice), 2026-12-02, sdpa-qd-omp-simd: new step.
+      # tests/qd_simd_check.cpp runs every kernel of mpack/qd_simd.h on operands drawn to
+      # reach every branch of qd::renorm and requires the scalar statement's bits. The
+      # runner must actually take a SIMD path, or the comparison would be vacuous. The test
+      # is compiled with contraction pinned off, as --enable-fp-contract=off does for the
+      # solver: on a compiler that targets FMA by default the kernels exist only then.
+      - name: SIMD kernels give the bits of QD's scalar statements
+        if: matrix.name == 'openmp'
+        run: |
+          set -euo pipefail
+          g++ -O2 -funroll-all-loops -ffp-contract=off -DSDPA_FP_CONTRACT_OFF=1 -Wall -Wextra -Werror \
+            -I./mpack -I/usr/include tests/qd_simd_check.cpp -L/usr/lib/x86_64-linux-gnu -lqd -o /tmp/qd_simd_check
+          /tmp/qd_simd_check | tee /tmp/qd_simd_check.log
+          grep -q '^SIMD level [1-9]' /tmp/qd_simd_check.log || { echo "FAIL: no SIMD path on this runner" >&2; exit 1; }
+          SDPA_SIMD=0 /tmp/qd_simd_check > /dev/null
+      # MODIFIED from upstream (GPLv2 2a notice), 2026-12-02, sdpa-qd-omp-simd: new step.
       # configure appends --enable-fp-contract's flag to CXXFLAGS, so "make CXXFLAGS=..."
       # replaced it and silently dropped the pin: with -mfma in the override, a build
       # configured with --enable-fp-contract=off had 4787 fused instructions in the solver
@@ -294,6 +309,9 @@ jobs:
       # sdpa_qd_CXXFLAGS. This step makes such an override build and requires (1) no fused
       # multiply-add in the solver objects and (2) a final-state digest identical to the
       # pinned build made without an override. A control proves the count can see FMA.
+      # The SIMD kernels of mpack/qd_simd.h (noinline, symbols in namespace qd_simd) compute
+      # exact product errors with fmsub on purpose; the count separates them and accepts
+      # nothing but fmsub inside them.
       - name: the FP-contraction pin survives a make-time CXXFLAGS override
         if: matrix.name == 'openmp'
         run: |
@@ -315,9 +333,15 @@ jobs:
           fma() { cat "$@" | grep -c -E 'vfn?m(add|sub)[0-9]+[sp]d' || true; }
           printf 'double f(double a,double b,double c){return a*b+c;}\n' | gcc -O2 -mfma -x c -c - -o /tmp/ctl.o
           [ "$(objdump -d /tmp/ctl.o | fma)" -gt 0 ] || { echo "FAIL: control -- the FMA count cannot see a fused a*b+c" >&2; exit 1; }
-          n=$(for o in /tmp/ovr/sdpa_qd-*.o; do objdump -d --no-show-raw-insn "$o"; done | fma)
-          echo "fused multiply-add instructions in the solver objects after the override: $n"
-          [ "$n" = 0 ] || { echo "FAIL: qd_real code was contracted after a make-time CXXFLAGS override" >&2; exit 1; }
+          # per function: FMA outside the SIMD kernels, and inside them anything but fmsub
+          counts=$(for o in /tmp/ovr/sdpa_qd-*.o; do objdump -d --no-show-raw-insn "$o"; done | awk '
+            /^[0-9a-f]+ <.*>:$/ { k = ($2 ~ /qd_simd/) }
+            /vfn?m(add|sub)[0-9]+[sp]d/ { if (!k) out++; else if ($0 ~ /vfmsub[0-9]+pd/) in_ok++; else in_bad++ }
+            END { printf "%d %d %d\n", out, in_ok, in_bad }')
+          read -r n k b <<< "$counts"
+          echo "fused multiply-add instructions after the override: outside the SIMD kernels=$n; inside them, intended fmsub=$k, other=$b"
+          [ "$n" = 0 ] && [ "$b" = 0 ] || { echo "FAIL: qd_real code was contracted after a make-time CXXFLAGS override" >&2; exit 1; }
+          [ "$k" -gt 0 ] || { echo "FAIL: no SIMD kernel found in the override build -- the separation above is vacuous" >&2; exit 1; }
           ref=$(digest /tmp/pin/sdpa_qd pin.out); got=$(digest /tmp/ovr/sdpa_qd ovr.out)
           test -n "$ref" || { echo "FAIL: the pinned build printed no digest" >&2; exit 1; }
           echo "truss5 final-state digest: pinned build $ref, CXXFLAGS-override build $got"

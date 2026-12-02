@@ -205,6 +205,11 @@ fi
 if test x"$FPCONTRACT_BAD" = xyes; then
   AC_MSG_ERROR([--enable-fp-contract: see the errors above])
 fi
+# 2026-12-02, sdpa-qd-omp-simd: with contraction pinned off, the scalar qd_real code cannot be
+# fused even where the target has FMA, so mpack/qd_simd.h may enable its kernels there too.
+if test x"$enable_fp_contract" = xoff; then
+  FPCONTRACT_FLAG="$FPCONTRACT_FLAG -DSDPA_FP_CONTRACT_OFF=1"
+fi
 if test x"$FPCONTRACT_FLAG" != x; then
   dnl Both languages: spooles is C, and a pin that is C++-only would leave half the
   dnl program on the other arithmetic.  Appended AFTER the -O2 line above and

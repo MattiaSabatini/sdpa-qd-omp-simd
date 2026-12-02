@@ -133,6 +133,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
 #include <mblas_qd.h>
+/* MODIFIED from upstream (LGPL-3 4a notice), 2026-12-02, sdpa-qd-omp-simd: innermost axpy loop replaced by qd_simd::axpy, which gives the same results (see qd_simd.h). */
+#include "qd_simd.h"
 #include "mpack_omp_tuning.h"
 #ifdef _OPENMP
 #include <omp.h>
@@ -170,10 +172,7 @@ Rgemm_NN_omp(mpackint m, mpackint n, mpackint k, qd_real alpha, qd_real * A,
 	for (l = 0; l < k; l++) {
 	    if (B[l + j * ldb] != Zero) {
 		temp = alpha * B[l + j * ldb];
-		for (i = 0; i < m; i++) {
-		    C[i + j * ldc] =
-			C[i + j * ldc] + temp * A[i + l * lda];
-		}
+		qd_simd::axpy(m, temp, &A[l * lda], &C[j * ldc]);
 	    }
 	}
     }
