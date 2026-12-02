@@ -48,6 +48,10 @@ else
 sdpa_qd_LDFLAGS = -static
 endif
 
+# 2026-12-02, sdpa-qd-omp-simd: $(FPCONTRACT_FLAG) (set by --enable-fp-contract) is also
+# carried in sdpa_qd_CXXFLAGS. configure appends it to CXXFLAGS, and a make-time override
+# such as `make CXXFLAGS=...` replaces CXXFLAGS and used to drop the pin silently. Makefile.in
+# is hand-patched to match (FPCONTRACT_FLAG variable and the two sdpa_qd_CXXFLAGS lines).
 if SYSTEM_MPACK
 sdpa_qd_LDADD = $(pthread_lib) -L$(SPOOLES_LIBDIR) -lspooles -L$(QD_LIBDIR) -lqd $(OPENMPLIB) -L$(MPACK_LIBDIR) -lmlapack_qd -lmblas_qd
 # 2026-08-04: -D___MPACK_BUILD_WITH_QD___ added. mpack/Mutils.cpp guards every body
@@ -55,10 +59,10 @@ sdpa_qd_LDADD = $(pthread_lib) -L$(SPOOLES_LIBDIR) -lspooles -L$(QD_LIBDIR) -lqd
 # so eight non-void functions compiled to empty stubs (4 bytes each, no return) --
 # undefined behaviour, and mpf_approx_pow calls two of the others internally. They
 # have no caller in the solver today, which is the only reason it has not bitten.
-sdpa_qd_CXXFLAGS= $(pthread_cflags) -I$(SPOOLES_INCLUDEDIR) -DUseMETIS=0 -D___MPACK_BUILD_WITH_QD___ -I$(QD_INCLUDEDIR) $(OPENMPFLAGS) -I$(MPACK_INCLUDEDIR)
+sdpa_qd_CXXFLAGS= $(pthread_cflags) -I$(SPOOLES_INCLUDEDIR) -DUseMETIS=0 -D___MPACK_BUILD_WITH_QD___ -I$(QD_INCLUDEDIR) $(OPENMPFLAGS) -I$(MPACK_INCLUDEDIR) $(FPCONTRACT_FLAG)
 else
 sdpa_qd_LDADD = $(pthread_lib) -L$(SPOOLES_LIBDIR) -lspooles -L$(QD_LIBDIR) -lqd $(OPENMPLIB)
-sdpa_qd_CXXFLAGS= $(pthread_cflags) -I$(SPOOLES_INCLUDEDIR) -DUseMETIS=0 -D___MPACK_BUILD_WITH_QD___ -I$(QD_INCLUDEDIR) $(OPENMPFLAGS) -I./mpack
+sdpa_qd_CXXFLAGS= $(pthread_cflags) -I$(SPOOLES_INCLUDEDIR) -DUseMETIS=0 -D___MPACK_BUILD_WITH_QD___ -I$(QD_INCLUDEDIR) $(OPENMPFLAGS) -I./mpack $(FPCONTRACT_FLAG)
 endif
 
 if BUILD_SPOOLES

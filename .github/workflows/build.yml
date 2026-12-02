@@ -286,6 +286,42 @@ jobs:
           if diff -q t1.mutated t8.selected >/dev/null; then
             echo "FAIL: comparison cannot detect a changed matrix row" >&2; exit 1
           fi
+      # MODIFIED from upstream (GPLv2 2a notice), 2026-12-02, sdpa-qd-omp-simd: new step.
+      # configure appends --enable-fp-contract's flag to CXXFLAGS, so "make CXXFLAGS=..."
+      # replaced it and silently dropped the pin: with -mfma in the override, a build
+      # configured with --enable-fp-contract=off had 4787 fused instructions in the solver
+      # objects and computed control1 and theta1 differently. The flag is now also carried in
+      # sdpa_qd_CXXFLAGS. This step makes such an override build and requires (1) no fused
+      # multiply-add in the solver objects and (2) a final-state digest identical to the
+      # pinned build made without an override. A control proves the count can see FMA.
+      - name: the FP-contraction pin survives a make-time CXXFLAGS override
+        if: matrix.name == 'openmp'
+        run: |
+          set -euo pipefail
+          xz -dkf SDPLIB/data/truss5.dat-s.xz
+          digest() {
+            SDPA_STATE_DIGEST=1 OMP_NUM_THREADS=2 "$1" -ds SDPLIB/data/truss5.dat-s -o "$2" -p param.sdpa >/dev/null 2>&1 || true
+            sed -n 's/^stateDigest  = \([0-9a-f]*\).*/\1/p' "$2"
+          }
+          build() {   # $1 = directory, then make arguments
+            d=$1; shift
+            rm -rf "$d" && mkdir "$d" && git archive HEAD | tar -x -C "$d"
+            ( cd "$d" && ./configure --enable-openmp --enable-fp-contract=off \
+                --with-qd-includedir=/usr/include --with-qd-libdir=/usr/lib/x86_64-linux-gnu >/dev/null \
+              && make -j"$(nproc)" "$@" > build.log 2>&1 ) || { tail -30 "$d/build.log" >&2; exit 1; }
+          }
+          build /tmp/pin
+          build /tmp/ovr CXXFLAGS="-O2 -funroll-all-loops -fopenmp -mfma"
+          fma() { cat "$@" | grep -c -E 'vfn?m(add|sub)[0-9]+[sp]d' || true; }
+          printf 'double f(double a,double b,double c){return a*b+c;}\n' | gcc -O2 -mfma -x c -c - -o /tmp/ctl.o
+          [ "$(objdump -d /tmp/ctl.o | fma)" -gt 0 ] || { echo "FAIL: control -- the FMA count cannot see a fused a*b+c" >&2; exit 1; }
+          n=$(for o in /tmp/ovr/sdpa_qd-*.o; do objdump -d --no-show-raw-insn "$o"; done | fma)
+          echo "fused multiply-add instructions in the solver objects after the override: $n"
+          [ "$n" = 0 ] || { echo "FAIL: qd_real code was contracted after a make-time CXXFLAGS override" >&2; exit 1; }
+          ref=$(digest /tmp/pin/sdpa_qd pin.out); got=$(digest /tmp/ovr/sdpa_qd ovr.out)
+          test -n "$ref" || { echo "FAIL: the pinned build printed no digest" >&2; exit 1; }
+          echo "truss5 final-state digest: pinned build $ref, CXXFLAGS-override build $got"
+          [ "$got" = "$ref" ] || { echo "FAIL: overriding CXXFLAGS at make time changed the result" >&2; exit 1; }
 # Job C -- -ftrivial-auto-var-init=zero vs =pattern must give identical output.
 # This is the method that found the iMlaenv block-size bug. ASan cannot see an
 # in-bounds uninitialised stack read; this can.
