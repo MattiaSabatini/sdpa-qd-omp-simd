@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307 USA
 /* MODIFIED from upstream (GPLv2 2a notice), 2026-08-05: comments updated for mpack's new threaded Rgemm NN kernel; remaining copied DD timings removed. See git log. */
 /* MODIFIED from upstream (GPLv2 2a notice), 2026-08-05: the dense Schur complement bMat is built in its LOWER TRIANGLE ONLY; the strict upper half was accumulated every iteration and never read. See git log. */
 /* MODIFIED from upstream (GPLv2 2a notice), 2026-12-02, sdpa-qd-omp-simd: calF3 skips the qd_real product for coefficients +1/-1 with an exact substitute (unitMul). See the comment above calF3 and git log. */
+/* MODIFIED from upstream (GPLv2 2a notice), 2026-12-02, sdpa-qd-omp-simd: dense F3 entries computed several at a time with SIMD (sdpa_f3simd.inc), with the same results; SDPA_F3_CHECK=1 verifies them. See compute_bMat_dense_SDP and git log. */
 #include <sdpa_newton.h>
 #include <sdpa_parts.h>
 #include <vector>
@@ -34,6 +35,8 @@ Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307 USA
 #include <climits>
 #include <cstdlib>
 #include <iostream>
+#include <cstring>
+#include "qd_simd.h"
 
 // review2 dimension edge 2: m and SDP_nBlock are each bounded by the reader,
 // but their PRODUCT was formed in signed int at the allocation sites below.
@@ -1141,6 +1144,52 @@ void Newton::calF3(qd_real& ret,
   return;
 }
 
+/* MODIFIED from upstream (GPLv2 2a notice), 2026-12-02, sdpa-qd-omp-simd: F3 entries several
+   at a time.  The kernel is written once for any vector width in sdpa_f3simd.inc and compiled
+   here for AVX2 (four lanes); the run-time level of mpack/qd_simd.h selects it. */
+#if QD_SIMD_HAVE_AVX2
+#pragma GCC push_options
+#pragma GCC target("avx2,fma")
+#pragma GCC optimize("fp-contract=off")
+namespace f3simd {
+namespace avx2 {
+using namespace qd_simd::avx2;
+#include "sdpa_f3simd.inc"
+} // namespace avx2
+} // namespace f3simd
+#pragma GCC pop_options
+#endif
+
+// SDPA_F3_CHECK=1: verify every SIMD F3 entry against calF3, bit for bit (diagnostic).
+// At exit it reports how many entries were verified, so a check that never fired is visible.
+static long long f3CheckedEntries = 0;
+static void f3CheckReport() {
+    fprintf(stderr, "SDPA_F3_CHECK: %lld SIMD F3 entries verified bit for bit against calF3\n", f3CheckedEntries);
+}
+static bool f3CheckRequested() {
+    static int state = -1; // benign race: every thread computes the same value
+    if (state < 0) {
+        const char *e = getenv("SDPA_F3_CHECK");
+        const int s = (e != NULL && e[0] != '\0' && e[0] != '0') ? 1 : 0;
+#ifdef _OPENMP
+#pragma omp critical(sdpa_f3_check_init)
+#endif
+        {
+            if (state < 0) {
+                if (s) atexit(f3CheckReport);
+                state = s;
+            }
+        }
+    }
+    return state == 1;
+}
+static void f3CheckCount(int n) {
+#ifdef _OPENMP
+#pragma omp atomic
+#endif
+    f3CheckedEntries += n;
+}
+
 void Newton::compute_bMat_dense_SDP(InputData &inputData, Solutions &currentPt, WorkVariables &work, ComputeTime &com) {
     int m = currentPt.mDim;
     int SDP_nBlock = inputData.SDP_nBlock;
@@ -1312,6 +1361,38 @@ void Newton::compute_bMat_dense_SDP(InputData &inputData, Solutions &currentPt, 
                 }
                 a_pre += Time::rGetUseTime() - t_start2;
 
+#if QD_SIMD_HAVE_AVX2
+                // sdpa-qd-omp-simd (GPLv2 2a, 2026-12-02): F3 entries of this row are batched
+                // four at a time into f3simd::avx2::calF3xN (same results as calF3; see
+                // sdpa_f3simd.inc). Each batched entry still has exactly one owner and is
+                // written once, below.
+                const int f3lanes = (formula == F3 && qd_simd::level() >= 2) ? 4 : 0;
+                SparseMatrix *f3A[4] = {NULL, NULL, NULL, NULL};
+                int f3row[4] = {0, 0, 0, 0};
+                int f3col[4] = {0, 0, 0, 0};
+                int f3n = 0;
+                auto f3flush = [&]() {
+                    if (f3n == 0) return;
+                    qd_real v[4];
+                    f3simd::avx2::calF3xN(v, f3n, xMat, invzMat, Ai, f3A);
+                    if (f3CheckRequested()) {
+                        for (int t = 0; t < f3n; ++t) {
+                            qd_real s;
+                            calF3(s, work1, work2, xMat, invzMat, Ai, *f3A[t]);
+                            if (memcmp(&s, &v[t], sizeof(qd_real)) != 0) {
+                                fprintf(stderr, "SDPA_F3_CHECK: SIMD F3 differs from calF3 at bMat(%d,%d): "
+                                        "%a %a %a %a vs %a %a %a %a\n", f3row[t], f3col[t],
+                                        v[t][0], v[t][1], v[t][2], v[t][3], s[0], s[1], s[2], s[3]);
+                                abort();
+                            }
+                        }
+                        f3CheckCount(f3n);
+                    }
+                    for (int t = 0; t < f3n; ++t)
+                        bMat.de_ele[f3row[t] + m * f3col[t]] += v[t];
+                    f3n = 0;
+                };
+#endif
                 for (int k2 = 0; k2 < nConstraint; k2++) {
                     int j = inputData.SDP_constraint[l][k2];
                     int jb = inputData.SDP_blockIndex[l][k2];
@@ -1327,6 +1408,15 @@ void Newton::compute_bMat_dense_SDP(InputData &inputData, Solutions &currentPt, 
                         continue;
                     }
 
+#if QD_SIMD_HAVE_AVX2
+                    if (f3lanes) {
+                        f3A[f3n] = &Aj;
+                        f3row[f3n] = (i > j) ? i : j;
+                        f3col[f3n] = (i > j) ? j : i;
+                        if (++f3n == f3lanes) f3flush();
+                        continue;
+                    }
+#endif
                     qd_real value;
                     switch (formula) {
                     case F1:
@@ -1355,6 +1445,9 @@ void Newton::compute_bMat_dense_SDP(InputData &inputData, Solutions &currentPt, 
                     const int bcol = (i > j) ? j : i;
                     bMat.de_ele[brow + m * bcol] += value;
                 } // end of 'for (int j)'
+#if QD_SIMD_HAVE_AVX2
+                f3flush(); // the last batched entries of this row, if any
+#endif
 
                 const double t = Time::rGetUseTime() - t_start1;
                 switch (formula) {

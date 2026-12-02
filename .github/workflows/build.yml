@@ -309,9 +309,9 @@ jobs:
       # sdpa_qd_CXXFLAGS. This step makes such an override build and requires (1) no fused
       # multiply-add in the solver objects and (2) a final-state digest identical to the
       # pinned build made without an override. A control proves the count can see FMA.
-      # The SIMD kernels of mpack/qd_simd.h (noinline, symbols in namespace qd_simd) compute
-      # exact product errors with fmsub on purpose; the count separates them and accepts
-      # nothing but fmsub inside them.
+      # The SIMD kernels of mpack/qd_simd.h and sdpa_f3simd.inc (noinline, symbols in the
+      # namespaces qd_simd and f3simd) compute exact product errors with fmsub on purpose; the
+      # count separates them and accepts nothing but fmsub inside them.
       - name: the FP-contraction pin survives a make-time CXXFLAGS override
         if: matrix.name == 'openmp'
         run: |
@@ -335,7 +335,7 @@ jobs:
           [ "$(objdump -d /tmp/ctl.o | fma)" -gt 0 ] || { echo "FAIL: control -- the FMA count cannot see a fused a*b+c" >&2; exit 1; }
           # per function: FMA outside the SIMD kernels, and inside them anything but fmsub
           counts=$(for o in /tmp/ovr/sdpa_qd-*.o; do objdump -d --no-show-raw-insn "$o"; done | awk '
-            /^[0-9a-f]+ <.*>:$/ { k = ($2 ~ /qd_simd/) }
+            /^[0-9a-f]+ <.*>:$/ { k = ($2 ~ /qd_simd|f3simd/) }
             /vfn?m(add|sub)[0-9]+[sp]d/ { if (!k) out++; else if ($0 ~ /vfmsub[0-9]+pd/) in_ok++; else in_bad++ }
             END { printf "%d %d %d\n", out, in_ok, in_bad }')
           read -r n k b <<< "$counts"
@@ -346,6 +346,30 @@ jobs:
           test -n "$ref" || { echo "FAIL: the pinned build printed no digest" >&2; exit 1; }
           echo "truss5 final-state digest: pinned build $ref, CXXFLAGS-override build $got"
           [ "$got" = "$ref" ] || { echo "FAIL: overriding CXXFLAGS at make time changed the result" >&2; exit 1; }
+      # MODIFIED from upstream (GPLv2 2a notice), 2026-12-02, sdpa-qd-omp-simd: new step.
+      # The dense Schur-complement assembly computes F3 entries several at a time
+      # (f3simd::*::calF3xN). SDPA_F3_CHECK=1 recomputes every batched entry with the scalar
+      # calF3 and aborts on the first differing bit; at exit it reports how many entries it
+      # verified. Require a nonzero count (the check really ran on the SIMD path) and no abort.
+      # The check uses a build configured with --enable-fp-contract=off, where
+      # the SIMD code is compiled in whatever the compiler targets by default.
+      - name: batched F3 entries equal the scalar calF3 bit for bit
+        if: matrix.gomp_min == 1
+        run: |
+          set -euo pipefail
+          d=/tmp/f3pin; rm -rf "$d" && mkdir "$d" && git archive HEAD | tar -x -C "$d"
+          ( cd "$d" && ./configure --enable-openmp --enable-fp-contract=off \
+              --with-qd-includedir=/usr/include --with-qd-libdir=/usr/lib/x86_64-linux-gnu >/dev/null \
+            && make -j"$(nproc)" > build.log 2>&1 ) || { tail -30 "$d/build.log" >&2; exit 1; }
+          for p in qap5 mcp124-1; do
+            xz -dkf "SDPLIB/data/$p.dat-s.xz"
+            rc=0; SDPA_F3_CHECK=1 OMP_NUM_THREADS=2 "$d/sdpa_qd" -ds "SDPLIB/data/$p.dat-s" -o f3check.out -p param.sdpa > f3check.log 2>&1 || rc=$?
+            grep -q "differs from calF3" f3check.log && { grep "differs from calF3" f3check.log >&2; exit 1; }
+            [ "$rc" != 134 ] || { echo "FAIL: $p aborted" >&2; exit 1; }
+            n=$(sed -n 's/^SDPA_F3_CHECK: \([0-9]*\) .*/\1/p' f3check.log)
+            echo "$p: rc=$rc, $n SIMD F3 entries verified bit for bit"
+            [ "${n:-0}" -gt 0 ] || { echo "FAIL: $p verified no entries -- the SIMD F3 path did not run" >&2; exit 1; }
+          done
 # Job C -- -ftrivial-auto-var-init=zero vs =pattern must give identical output.
 # This is the method that found the iMlaenv block-size bug. ASan cannot see an
 # in-bounds uninitialised stack read; this can.

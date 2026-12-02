@@ -132,6 +132,35 @@ static inline Q broadcast(const qd_real &a) {
     return q;
 }
 
+/* Added 2026-12-02 for the four-lane F3 kernel of sdpa_newton.cpp (sdpa_f3simd.inc): */
+static const int LANES = 4;
+static inline Q gather(const qd_real *const p[LANES]) {   // one qd_real per lane, any addresses
+    Q q;
+    q.c0 = _mm256_loadu_pd(reinterpret_cast<const double *>(p[0]));
+    q.c1 = _mm256_loadu_pd(reinterpret_cast<const double *>(p[1]));
+    q.c2 = _mm256_loadu_pd(reinterpret_cast<const double *>(p[2]));
+    q.c3 = _mm256_loadu_pd(reinterpret_cast<const double *>(p[3]));
+    transpose(q.c0, q.c1, q.c2, q.c3);
+    return q;
+}
+static inline M m_finite(V x) {                            // |x| < infinity; false for NaN
+    return _mm256_cmp_pd(_mm256_andnot_pd(_mm256_set1_pd(-0.0), x), _mm256_set1_pd(__builtin_inf()), _CMP_LT_OQ);
+}
+static inline bool m_all(M m) { return _mm256_movemask_pd(m) == 0xf; }
+static inline bool m_any(M m) { return _mm256_movemask_pd(m) != 0; }
+static inline M m_from_bits(unsigned b) {                  // lane t is set iff bit t of b is
+    return _mm256_castsi256_pd(_mm256_cmpgt_epi64(
+        _mm256_and_si256(_mm256_set1_epi64x(b), _mm256_set_epi64x(8, 4, 2, 1)), _mm256_setzero_si256()));
+}
+static inline Q q_sel(M m, const Q &a, const Q &b) {
+    Q r;
+    r.c0 = v_sel(m, a.c0, b.c0);
+    r.c1 = v_sel(m, a.c1, b.c1);
+    r.c2 = v_sel(m, a.c2, b.c2);
+    r.c3 = v_sel(m, a.c3, b.c3);
+    return r;
+}
+
 /* C[i] = C[i] + temp * A[i].  Two groups of four per iteration: their dependency chains are
    independent, so the processor overlaps them.  The last m % 4 elements take the scalar
    statement. */
