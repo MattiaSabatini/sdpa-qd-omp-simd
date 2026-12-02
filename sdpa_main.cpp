@@ -21,6 +21,7 @@ Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307 USA
 /* MODIFIED from upstream (GPLv2 2a notice), 2026-08-03: fatal parameter-file error exits non-zero; solver status propagated to exit code. See git log. */
 /* MODIFIED from upstream (GPLv2 2a notice), 2026-08-05: the residual is built once into currentRes; initRes keeps only the scalars the solve actually reads, so the second full copy is never allocated. See git log. */
 /* MODIFIED from upstream (GPLv2 2a notice), 2026-08-06, amended 2026-08-09: numerical solve failure is tracked, diagnosed on stderr and given a distinct exit status; the solution section is suppressed ONLY when no valid iterate survives (exit 2) -- a recoverable late failure exits 3 and PRINTS the last valid iterate; exit-status policy documented in this file; fpu_fix_end() moved before the return. See git log. */
+/* MODIFIED from upstream (GPLv2 2a notice), 2026-12-02, sdpa-qd-omp-simd: optional read-only final-state digest (SDPA_STATE_DIGEST=1); default output unchanged. See printStateDigest() and git log. */
 
 #ifndef _MAIN_
 #define _MAIN_
@@ -30,6 +31,8 @@ Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307 USA
 static double KAPPA = 1.2;
 
 #include <sdpa_io.h>
+#include <cstdlib>
+#include <cstring>
 
 #if UseMETIS
 #ifdef __cplusplus
@@ -44,6 +47,56 @@ extern "C" {
 namespace sdpa {
 
 #define SDPA_PROGRAM_NAME "sdpa_qd"
+
+/* MODIFIED from upstream (GPLv2 2a notice), 2026-12-02, sdpa-qd-omp-simd: final-state digest.
+
+   SDPA_STATE_DIGEST=1 prints an FNV-1a 64-bit hash of the raw IEEE bits of ALL
+   FOUR doubles of every qd_real in the final xMat, yVec and zMat.  The printed
+   solution carries ~13-17 digits; a qd_real carries ~64, so two runs can differ
+   in the lower words without any printed field moving.  Equal digests mean
+   identical final iterates, bit for bit.  Read-only: it never changes the
+   computation or the default output. */
+namespace {
+struct StateDigest {
+    unsigned long long h;
+    StateDigest() : h(1469598103934665603ULL) {}
+    void add(double v) {
+        unsigned long long bits;
+        memcpy(&bits, &v, sizeof bits);
+        for (int b = 0; b < 8; ++b) {
+            h ^= (bits >> (8 * b)) & 0xffULL;
+            h *= 1099511628211ULL;
+        }
+    }
+    void add(const qd_real &v) { for (int c = 0; c < 4; ++c) add(v[c]); }
+    void add(const DenseMatrix &M) {
+        for (long long k = 0; k < (long long)M.nRow * M.nCol; ++k) add(M.de_ele[k]);
+    }
+    void add(const DenseLinearSpace &S) {
+        for (int l = 0; l < S.SDP_nBlock; ++l) add(S.SDP_block[l]);
+        for (int l = 0; l < S.SOCP_nBlock; ++l) add(S.SOCP_block[l]);
+        for (int l = 0; l < S.LP_nBlock; ++l) add(S.LP_block[l]);
+    }
+};
+} // namespace
+
+static void printStateDigest(const Solutions &pt, FILE *fpOut, FILE *display) {
+    const char *e = getenv("SDPA_STATE_DIGEST");
+    if (e == NULL || e[0] == '\0' || e[0] == '0') return;
+    StateDigest dx, dy, dz, all;
+    dx.add(pt.xMat);
+    for (int k = 0; k < pt.yVec.nDim; ++k) dy.add(pt.yVec.ele[k]);
+    dz.add(pt.zMat);
+    all.add(pt.xMat);
+    for (int k = 0; k < pt.yVec.nDim; ++k) all.add(pt.yVec.ele[k]);
+    all.add(pt.zMat);
+    FILE *outs[2] = {display, fpOut};
+    for (int o = 0; o < 2; ++o) {
+        if (outs[o] == NULL) continue;
+        fprintf(outs[o], "stateDigest  = %016llx  (xMat %016llx  yVec %016llx  zMat %016llx)\n",
+                all.h, dx.h, dy.h, dz.h);
+    }
+}
 
 // ---------------------------------------------------------------------------
 // EXIT-STATUS POLICY  (2026-08-06, review1 blocker 3)
@@ -692,6 +745,7 @@ int pinpal(char* dataFile, char* initFile, char* outFile,
 		    currentRes, phase, currentPt, com.TotalTime,
 			nBlock, blockStruct, blockType, blockNumber,
 		    inputData, work, com, param, fpOut, Display);
+  printStateDigest(currentPt, fpOut, Display);
 #else
   IO::printLastInfo(pIteration, mu, theta, solveInfo, alpha, beta,
 		    currentRes, phase, currentPt, com.TotalTime,
