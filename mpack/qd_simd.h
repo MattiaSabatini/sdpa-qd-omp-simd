@@ -314,6 +314,34 @@ static inline Q broadcast(const qd_real &a) {
     return q;
 }
 
+/* Added 2026-12-02 for the eight-lane F3 kernel of sdpa_newton.cpp (sdpa_f3simd.inc): */
+static const int LANES = 8;
+static inline V pair(const qd_real *a, const qd_real *b) {  // two qd_real, any addresses
+    return _mm512_insertf64x4(_mm512_castpd256_pd512(_mm256_loadu_pd(reinterpret_cast<const double *>(a))),
+                              _mm256_loadu_pd(reinterpret_cast<const double *>(b)), 1);
+}
+static inline Q gather(const qd_real *const p[LANES]) {     // one qd_real per lane
+    Q q;
+    q.c0 = pair(p[0], p[1]);
+    q.c1 = pair(p[2], p[3]);
+    q.c2 = pair(p[4], p[5]);
+    q.c3 = pair(p[6], p[7]);
+    deinterleave(q.c0, q.c1, q.c2, q.c3);
+    return q;
+}
+static inline M m_finite(V x) { return _mm512_cmp_pd_mask(v_abs(x), _mm512_set1_pd(__builtin_inf()), _CMP_LT_OQ); }
+static inline bool m_all(M m) { return m == 0xff; }
+static inline bool m_any(M m) { return m != 0; }
+static inline M m_from_bits(unsigned b) { return (M)b; }
+static inline Q q_sel(M m, const Q &a, const Q &b) {
+    Q r;
+    r.c0 = v_sel(m, a.c0, b.c0);
+    r.c1 = v_sel(m, a.c1, b.c1);
+    r.c2 = v_sel(m, a.c2, b.c2);
+    r.c3 = v_sel(m, a.c3, b.c3);
+    return r;
+}
+
 /* C[i] = C[i] + temp * A[i], eight at a time; the last m % 8 elements take the scalar statement. */
 __attribute__((noinline, unused)) static void axpy(long m, const qd_real &temp, const qd_real *A, qd_real *C) {
     const Q t = broadcast(temp);

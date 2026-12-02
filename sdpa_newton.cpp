@@ -1146,7 +1146,8 @@ void Newton::calF3(qd_real& ret,
 
 /* MODIFIED from upstream (GPLv2 2a notice), 2026-12-02, sdpa-qd-omp-simd: F3 entries several
    at a time.  The kernel is written once for any vector width in sdpa_f3simd.inc and compiled
-   here for AVX2 (four lanes); the run-time level of mpack/qd_simd.h selects it. */
+   here for AVX2 (four lanes) and AVX-512F (eight lanes, added 2026-12-02); the run-time
+   level of mpack/qd_simd.h selects one. */
 #if QD_SIMD_HAVE_AVX2
 #pragma GCC push_options
 #pragma GCC target("avx2,fma")
@@ -1156,6 +1157,16 @@ namespace avx2 {
 using namespace qd_simd::avx2;
 #include "sdpa_f3simd.inc"
 } // namespace avx2
+} // namespace f3simd
+#pragma GCC pop_options
+#pragma GCC push_options
+#pragma GCC target("avx512f,avx2,fma")
+#pragma GCC optimize("fp-contract=off")
+namespace f3simd {
+namespace avx512 {
+using namespace qd_simd::avx512;
+#include "sdpa_f3simd.inc"
+} // namespace avx512
 } // namespace f3simd
 #pragma GCC pop_options
 #endif
@@ -1363,18 +1374,22 @@ void Newton::compute_bMat_dense_SDP(InputData &inputData, Solutions &currentPt, 
 
 #if QD_SIMD_HAVE_AVX2
                 // sdpa-qd-omp-simd (GPLv2 2a, 2026-12-02): F3 entries of this row are batched
-                // four at a time into f3simd::avx2::calF3xN (same results as calF3; see
-                // sdpa_f3simd.inc). Each batched entry still has exactly one owner and is
-                // written once, below.
-                const int f3lanes = (formula == F3 && qd_simd::level() >= 2) ? 4 : 0;
-                SparseMatrix *f3A[4] = {NULL, NULL, NULL, NULL};
-                int f3row[4] = {0, 0, 0, 0};
-                int f3col[4] = {0, 0, 0, 0};
+                // four (AVX2) or eight (AVX-512F) at a time into f3simd::*::calF3xN (same
+                // results as calF3; see sdpa_f3simd.inc). Each batched entry still has exactly
+                // one owner and is written once, below.
+                const int f3level = (formula == F3) ? qd_simd::level() : 0;
+                const int f3lanes = (f3level >= 5) ? 8 : (f3level >= 2) ? 4 : 0;
+                SparseMatrix *f3A[8] = {NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+                int f3row[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+                int f3col[8] = {0, 0, 0, 0, 0, 0, 0, 0};
                 int f3n = 0;
                 auto f3flush = [&]() {
                     if (f3n == 0) return;
-                    qd_real v[4];
-                    f3simd::avx2::calF3xN(v, f3n, xMat, invzMat, Ai, f3A);
+                    qd_real v[8];
+                    if (f3lanes == 8)
+                        f3simd::avx512::calF3xN(v, f3n, xMat, invzMat, Ai, f3A);
+                    else
+                        f3simd::avx2::calF3xN(v, f3n, xMat, invzMat, Ai, f3A);
                     if (f3CheckRequested()) {
                         for (int t = 0; t < f3n; ++t) {
                             qd_real s;

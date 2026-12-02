@@ -351,8 +351,9 @@ jobs:
       # The dense Schur-complement assembly computes F3 entries several at a time
       # (f3simd::*::calF3xN). SDPA_F3_CHECK=1 recomputes every batched entry with the scalar
       # calF3 and aborts on the first differing bit; at exit it reports how many entries it
-      # verified. Require a nonzero count (the check really ran on the SIMD path) and no abort.
-      # The check uses a build configured with --enable-fp-contract=off, where
+      # verified. Require a nonzero count (the check really ran on the SIMD path) and no abort,
+      # at the runner's widest path (eight lanes on an AVX-512 runner) and with SDPA_SIMD=2
+      # (four lanes). The check uses a build configured with --enable-fp-contract=off, where
       # the SIMD code is compiled in whatever the compiler targets by default.
       - name: batched F3 entries equal the scalar calF3 bit for bit
         if: matrix.gomp_min == 1
@@ -362,14 +363,16 @@ jobs:
           ( cd "$d" && ./configure --enable-openmp --enable-fp-contract=off \
               --with-qd-includedir=/usr/include --with-qd-libdir=/usr/lib/x86_64-linux-gnu >/dev/null \
             && make -j"$(nproc)" > build.log 2>&1 ) || { tail -30 "$d/build.log" >&2; exit 1; }
+          for lvl in "" 2; do
           for p in qap5 mcp124-1; do
             xz -dkf "SDPLIB/data/$p.dat-s.xz"
-            rc=0; SDPA_F3_CHECK=1 OMP_NUM_THREADS=2 "$d/sdpa_qd" -ds "SDPLIB/data/$p.dat-s" -o f3check.out -p param.sdpa > f3check.log 2>&1 || rc=$?
+            rc=0; SDPA_SIMD=$lvl SDPA_F3_CHECK=1 OMP_NUM_THREADS=2 "$d/sdpa_qd" -ds "SDPLIB/data/$p.dat-s" -o f3check.out -p param.sdpa > f3check.log 2>&1 || rc=$?
             grep -q "differs from calF3" f3check.log && { grep "differs from calF3" f3check.log >&2; exit 1; }
             [ "$rc" != 134 ] || { echo "FAIL: $p aborted" >&2; exit 1; }
             n=$(sed -n 's/^SDPA_F3_CHECK: \([0-9]*\) .*/\1/p' f3check.log)
-            echo "$p: rc=$rc, $n SIMD F3 entries verified bit for bit"
+            echo "$p (SDPA_SIMD=${lvl:-default}): rc=$rc, $n SIMD F3 entries verified bit for bit"
             [ "${n:-0}" -gt 0 ] || { echo "FAIL: $p verified no entries -- the SIMD F3 path did not run" >&2; exit 1; }
+          done
           done
 # Job C -- -ftrivial-auto-var-init=zero vs =pattern must give identical output.
 # This is the method that found the iMlaenv block-size bug. ASan cannot see an
