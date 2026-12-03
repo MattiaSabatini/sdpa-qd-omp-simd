@@ -1,0 +1,47 @@
+cff-version: 1.2.0
+message: >-
+  If you use this software, please cite it as below, together with the
+  works it is built on (listed under references).
+title: "sdpa-qd-omp-simd: a faster build of the quad-double SDP solver SDPA-QD"
+type: software
+authors:
+  - family-names: Sabatini
+    given-names: Mattia
+    affiliation: "University of Padova"
+version: "v7.1.2-simd.1"
+date-released: "2026-12-03"
+license: GPL-3.0-or-later
+repository-code: "https://github.com/MattiaSabatini/sdpa-qd-omp-simd"
+keywords:
+  - semidefinite programming
+  - SDPA
+  - quad-double arithmetic
+  - multiple precision
+  - SIMD
+  - OpenMP
+references:
+  - type: software
+    title: "sdpa-qd-omp"
+    authors:
+      - family-names: Zheng
+        given-names: Zechuan
+    commit: "450f2e52ca86ea02a4540b5a890b773e52482700"
+    repository-code: "https://github.com/Canonical111/sdpa-qd-omp"
+  - type: software
+    title: "SDPA-QD"
+    authors:
+      - family-names: Nakata
+        given-names: Maho
+    repository-code: "https://github.com/nakatamaho/sdpa-qd"
+  - type: conference-paper
+    title: >-
+      A numerical evaluation of highly accurate multiple-precision arithmetic
+      version of semidefinite programming solver: SDPA-GMP, -QD and -DD
+    authors:
+      - family-names: Nakata
+        given-names: Maho
+    conference:
+      name: "2010 IEEE Multi-Conference on Systems and Control"
+    year: 2010
+    start: 29
+    end: 34
