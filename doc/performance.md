@@ -1,0 +1,120 @@
+# Performance
+
+All timings below come from one machine: an Intel Core i7-1065G7 laptop (4 cores / 8 threads,
+AVX-512), Ubuntu under WSL2, GCC 9.4, QD 2.3.22 from Ubuntu's `libqd-dev`, measured on
+2026-12-03. Every solver was built from source with its own default recipe. The problems are
+SDPLIB instances, bundled in [`SDPLIB/data/`](../SDPLIB/data/), solved with the bundled
+[`param.sdpa`](../param.sdpa). Raw rows, with every run, are in
+[`bench/repro/results/`](../bench/repro/results/), described in its
+[README](../bench/repro/results/README.md).
+
+The clock of a laptop varies with temperature, so every comparison interleaves the builds round by
+round and reports medians. To measure on your own machine, use
+[`bench/repro/speed_bench.sh`](../bench/repro/speed_bench.sh), which does the same.
+
+The tables up to [Effect of each commit](#effect-of-each-commit) link Ubuntu's QD 2.3.22; the
+default build now links the bundled QD 2.3.23, built with the same flags as the comparison build
+`f23-nofma` [below](#fma-build), which is as fast within the noise (10 iterations, 5 rounds:
+theta2 5.63 s against 5.37 s at 4 threads, arch0 7.52 s against 7.12 s) and gives the same
+digests.
+
+## Full solves, 4 threads
+
+Commit 8 (the final solver code, with Ubuntu's QD 2.3.22), three interleaved rounds per solver and problem; median wall time, with
+the speed-up relative to sdpa-qd-omp. The AVX2 row is the same binary run with `SDPA_SIMD=2`,
+which is what a CPU without AVX-512 runs:
+
+| Solver | theta2 (m = 498) | truss8 (m = 496) | arch0 (m = 174) |
+|---|---:|---:|---:|
+| nakatamaho/sdpa-qd `766eef3` (serial) | 129.81 s (0.54×) | 185.61 s (0.54×) | 254.32 s (0.49×) |
+| sdpa-qd-omp `450f2e5` | 70.40 s (1.00×) | 99.91 s (1.00×) | 125.84 s (1.00×) |
+| **sdpa-qd-omp-simd**, AVX2 | **33.40 s (2.11×)** | **48.47 s (2.06×)** | **57.79 s (2.18×)** |
+| **sdpa-qd-omp-simd**, AVX-512 | **25.82 s (2.73×)** | **38.38 s (2.60×)** | **44.87 s (2.80×)** |
+
+| Solver | Iterations (3 runs) | Final state |
+|---|---|---|
+| nakatamaho/sdpa-qd `766eef3` | theta2: 58 · truss8: 66 · arch0: 78 | the same on every run (it is serial; it has no digest) |
+| sdpa-qd-omp `450f2e5` | theta2: 58 · truss8: 66 · arch0: 89 | one digest per problem: `f8048558…`, `14fefb4e…`, `b41c4a9e…` |
+| **sdpa-qd-omp-simd**, both paths | the same | **the same digests** |
+
+theta2 and truss8 stop at `pdOPT`, arch0 at `pFEAS`. nakatamaho/sdpa-qd has no OpenMP, so its
+times are those of one core. On arch0 it also takes a different path (78 iterations instead of
+89, with the same primal objective to 17 digits), so that cell is not a like-for-like comparison.
+Raw rows, with the primal objective of every run:
+[`full_solves.tsv`](../bench/repro/results/full_solves.tsv).
+
+## AVX-512 against AVX2
+
+The same binary run at its default level (AVX-512) and with `SDPA_SIMD=2` (AVX2). A ratio above 1
+means AVX-512 is faster:
+
+| Problem | Full solve, 4 threads | 10 iterations, 1 thread | 10 iterations, 4 threads |
+|---|---:|---:|---:|
+| theta2 | 1.29× | 1.48× | 1.29× |
+| truss8 | 1.26× | — | — |
+| arch0 | 1.29× | 1.45× | 1.25× |
+
+AVX-512 was faster in every one of the 3 rounds of every cell. The 10-iteration columns come
+from the per-commit runs below.
+
+## FMA build
+
+`--enable-qd-fma=gnu` with `-mfma` (see the [README](../README.md#the-same-build-by-hand)). The
+effect of FMA alone was measured on two builds of the same solver code with QD 2.3.23 built from
+source, both configured with `--enable-fp-contract=off`: `f23-nofma`, with QD compiled
+`-O2 -ffp-contract=off` (what the default build does with the bundled QD), and `f23-fma`, with QD
+configured `--enable-fma=gnu` and both QD and the solver compiled with `-mfma`. 10 iterations,
+5 rounds in rotating order, median wall time; the ratio is `f23-nofma` over `f23-fma`:
+
+| Problem | 1 thread | 4 threads |
+|---|---:|---:|
+| theta2 | 7.81 s → 7.50 s (1.04×; FMA faster in 3 of 5 rounds) | 5.63 s → 4.50 s (1.25×; 5 of 5) |
+| arch0 | 13.16 s → 10.65 s (1.24×; 5 of 5) | 7.52 s → 5.89 s (1.28×; 5 of 5) |
+
+Full solves at 4 threads, 3 interleaved rounds, `f23-fma` against the default build of commit 8
+(QD 2.3.22 from Ubuntu, as fast as `f23-nofma` within the noise):
+
+| Path | theta2 | truss8 | arch0 |
+|---|---:|---:|---:|
+| AVX-512 | 31.67 s → 26.46 s (1.20×) | 45.04 s → 37.78 s (1.19×) | 53.57 s → 44.40 s (1.21×) |
+| AVX2 (`SDPA_SIMD=2`) | 39.62 s → 35.58 s (1.11×) | 61.12 s → 56.03 s (1.09×) | 66.97 s → 58.17 s (1.15×) |
+
+Every run gave the digests of the default build. The gain depends on the problem: on theta3
+(m = 1106), 10 iterations at 4 threads, the two builds took the same time (33.6 s, medians of 3
+rounds with ±8% spread), presumably because there the dense Cholesky is limited by memory
+rather than by arithmetic. Raw rows: [`fma/`](../bench/repro/results/fma/).
+
+## Effect of each commit
+
+Every commit was built on its own and run on two SDPLIB problems, 10 iterations, in 3 interleaved
+rounds (median wall time per cell; speed-up relative to commit 1, which runs the code of
+`450f2e5`). Commits 7 and 8 run their AVX-512 kernels on this CPU; the last row is commit 8 with
+`SDPA_SIMD=2`:
+
+| After commit | theta2, 1 thread | theta2, 4 threads | arch0, 1 thread | arch0, 4 threads |
+|---|---:|---:|---:|---:|
+| 1 digest (= sdpa-qd-omp `450f2e5`) | 20.99 s (1.00×) | 11.63 s (1.00×) | 33.85 s (1.00×) | 14.68 s (1.00×) |
+| 2 fp-contract fix | 20.89 s (1.00×) | 11.35 s (1.02×) | 33.74 s (1.00×) | 14.46 s (1.02×) |
+| 3 ±1 shortcut | 20.69 s (1.01×) | 11.35 s (1.02×) | 33.57 s (1.01×) | 14.49 s (1.01×) |
+| 4 AVX2 `Rgemm`/`Rsyrk` | 11.68 s (1.80×) | 7.14 s (1.63×) | 26.13 s (1.30×) | 11.59 s (1.27×) |
+| 5 AVX2 `Rtrsm` | 9.83 s (2.14×) | 5.40 s (2.15×) | 25.27 s (1.34×) | 11.14 s (1.32×) |
+| 6 four-lane F3 | 9.14 s (2.30×) | 5.38 s (2.16×) | 15.39 s (2.20×) | 7.53 s (1.95×) |
+| 7 AVX-512 Cholesky kernels | 6.49 s (3.23×) | 4.26 s (2.73×) | 13.02 s (2.60×) | 6.93 s (2.12×) |
+| 8 eight-lane F3 | 6.26 s (3.35×) | 4.28 s (2.72×) | 10.55 s (3.21×) | 6.07 s (2.42×) |
+| 8, `SDPA_SIMD=2` (AVX2) | 9.29 s (2.26×) | 5.52 s (2.11×) | 15.32 s (2.21×) | 7.60 s (1.93×) |
+
+Commit 2 leaves the machine code of the default build unchanged (the `.text` section is the same
+as commit 1's), so its row shows the measurement noise of these runs, about ±2%. Commit 3 saves
+work only for ±1 coefficients, which these problems hardly have; such coefficients dominate
+dense moment relaxations, the case it was written for. theta2 is dominated by the dense Cholesky
+factorisation (commits 4, 5 and 7), arch0 by the F3 assembly (commits 6 and 8). Raw rows:
+[`per_commit.tsv`](../bench/repro/results/per_commit.tsv).
+
+## Where the gain comes from, and where it stops
+
+- The changes target the two regions that dominate dense problems: the Schur-complement
+  assembly (formula F3) and the dense Cholesky factorisation. Sparse-route problems keep their
+  results but were not benchmarked.
+- At 4 threads on this laptop the dense Cholesky is limited by memory and synchronisation, so
+  the kernels gain most at low thread counts.
+- Builds with `-march=native` were not measured; the FMA build is measured [above](#fma-build).

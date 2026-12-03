@@ -1,0 +1,6 @@
+qap5 simd=default rc=3 SDPA_F3_CHECK: 283500 SIMD F3 entries verified bit for bit against calF3
+mcp124-1 simd=default rc=0 SDPA_F3_CHECK: 441750 SIMD F3 entries verified bit for bit against calF3
+truss5 simd=default rc=0 SDPA_F3_CHECK: 7835184 SIMD F3 entries verified bit for bit against calF3
+qap5 simd=2 rc=3 SDPA_F3_CHECK: 283500 SIMD F3 entries verified bit for bit against calF3
+mcp124-1 simd=2 rc=0 SDPA_F3_CHECK: 441750 SIMD F3 entries verified bit for bit against calF3
+truss5 simd=2 rc=0 SDPA_F3_CHECK: 7835184 SIMD F3 entries verified bit for bit against calF3

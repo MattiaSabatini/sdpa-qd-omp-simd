@@ -1,118 +1,228 @@
-# sdpa-qd-omp
+# sdpa-qd-omp-simd
 
-OpenMP-threaded fork of sdpa-qd, with its benchmark clock fixed.
+A faster build of the quad-double SDP solver **sdpa-qd**. It returns the same results as
+[sdpa-qd-omp](https://github.com/Canonical111/sdpa-qd-omp), the reproducible OpenMP fork it is
+built on: every final iterate is identical, at any thread count. sdpa-qd-omp, in turn, gives
+the same optimal values as the original [nakatamaho/sdpa-qd](https://github.com/nakatamaho/sdpa-qd),
+but not always along the same path (`arch0` takes 89 iterations instead of 78).
 
-Fork of [nakatamaho/sdpa-qd](https://github.com/nakatamaho/sdpa-qd) (upstream README preserved as [README-UPSTREAM.md](README-UPSTREAM.md)) at `766eef3`, carrying four
-patches. Reported upstream; not adopted there.
+On full solves of SDPLIB problems it is **2.1–2.2×** faster than sdpa-qd-omp on CPUs with AVX2
+and **2.6–2.8×** on CPUs with AVX-512.
 
-1. **Timer fix.** `Time::rGetUseTime()` measured process CPU time summed over threads, so any
-   parallel speedup *reported itself as a slowdown* (arch0: an 84.6 → 49.8 s run printed 90.9).
-   Now `std::chrono::steady_clock` elapsed time. Anyone who ever benchmarked threaded sdpa-qd
-   against its own output should re-check their conclusions.
-2. **Schur-complement threading** — the first OpenMP in this codebase (upstream has none).
-3. **Threaded `Rgemm`, NN and NT cases** (`mpack/Rgemm_NN_omp.cpp`,
-   `mpack/Rgemm_NT_omp.cpp`). Patch 2 threads one loop; every BLAS kernel underneath it
-   stayed serial, and `Rgemm` is where the time is — measured on an EPYC 7232P at one
-   thread, **79.8%** of `gpp100`'s wall and **36.9%** of `arch0`'s. On `gpp100` at
-   `OMP_NUM_THREADS=8` the process did not create a second thread at all. NN is 100% of
-   `gpp100`'s `Rgemm` time and 97.6% of `arch0`'s; NT is the blocked Cholesky's trailing
-   update — negligible on those problems but the whole runtime for
-   many-constraints/small-blocks shapes, where the `m x m` Schur Cholesky ran one-core flat
-   before the NT kernel (measurements and raw-limb identity evidence in
-   [BENCHMARKS.md](BENCHMARKS.md)). Both kernels are bit-identical to the serial code by
-   construction and by a raw-limb kernel test, and independent of thread count — each
-   column of `C` is written by exactly one thread and its accumulation order is unchanged.
-   TN and TT still run the serial bodies; neither shows in any per-problem gemm census.
-4. **`--enable-openmp` actually enables OpenMP.** It used to be inert: it added
-   `-DENABLE_OPENMP -DNUM_OF_THREADS=` (neither of which anything reads) and no `-fopenmp`,
-   so `./configure --enable-openmp` produced a binary byte-identical to a serial one that
-   still accepted `OMP_NUM_THREADS` and still reported exactly 1.00× at every thread count.
-   It now probes for a working OpenMP flag and **fails the configure** if it cannot find one.
-   CI has a matrix row that builds with `--enable-openmp` and no `-fopenmp` in `CXXFLAGS` and
-   asserts `nm` finds GOMP symbols — nothing in the program's output can tell those two
-   binaries apart, so the check has to be at the object level.
+The speed comes from SIMD (AVX2 and AVX-512) kernels for the two regions that dominate dense
+problems: the Schur-complement assembly (formula F3) and the dense Cholesky factorisation. Each
+vector lane repeats QD's scalar quad-double operations on its own element, so no rounding
+changes.
 
-**Measured** (external wall clock, median of 3 pinned repeats) — **these numbers predate
-patch 3 and describe patches 1-2 only; they have not been re-taken with the threaded
-`Rgemm`**: **1.50×** on an EPYC 7232P
-over the four problems with unchanged trajectories (arch0 264.3 → 171.8 s); **1.53×** on an
-i9-13900K and **1.48×** on an M1 Max over all five problems — trajectories are identical
-everywhere on those two machines, `gpp100` included. On the EPYC, `gpp100` is excluded
-honestly: the patch shortens its path there (63 → 49 iterations, same objective), so its
-wall-time gain is path length, not speed — per iteration it is 1.00×. The i9 and M1 fork
-binaries are the ones built by this README's own instructions from a fresh clone. Full
-tables, methodology and raw per-repeat data: [BENCHMARKS.md](BENCHMARKS.md) and
-[`bench/`](bench/).
+## Lineage
 
-Every modified source file carries an in-file, dated change notice — GPLv2 §2a for the
-SDPA sources and LGPL-3 §4a for modified or added `mpack/` sources, that whole tree being
-LGPL-3-only. The complete, always-current list is
-`git diff --stat <upstream-base>..HEAD` — an enumeration here went stale twice and is
-deliberately not repeated.
+| | Repository | What it adds |
+|---|---|---|
+| 1 | [nakatamaho/sdpa-qd](https://github.com/nakatamaho/sdpa-qd) `766eef3` | SDPA in quad-double arithmetic (QD library, ~64 significant digits); its README is kept in [README-UPSTREAM.md](README-UPSTREAM.md) |
+| 2 | [Canonical111/sdpa-qd-omp](https://github.com/Canonical111/sdpa-qd-omp) `450f2e5` | OpenMP threading with results independent of the thread count, a wall-clock timer, exit statuses and robustness fixes. Its documentation is kept unchanged in [README.sdpa-qd-omp.md](README.sdpa-qd-omp.md) and [BENCHMARKS.md](BENCHMARKS.md). |
+| 3 | **this repository** | The SIMD kernels and the other changes below |
 
-Build (QD library required, e.g. `libqd-dev`). Either pass `--enable-openmp`, which since
-patch 4 really does add a working OpenMP flag and fails the configure if it cannot find
-one, or spell the flags out as below — both are covered by CI matrix rows:
+## Installation
+
+### Requirements
+
+| Component | Debian/Ubuntu package | Tested versions | Notes |
+|---|---|---|---|
+| GCC (C and C++, with OpenMP) and GNU make | `build-essential` | GCC 9.4 and make 4.2.1 (Ubuntu 20.04); GCC 15.2 (Ubuntu 26.04, CI) | The SIMD kernels need GCC; under another compiler the scalar loops run |
+| QD 2.3.23 | bundled | — | Built automatically, with the solver's compiler and flags; see [QD version](#qd-version) |
+| SPOOLES 2.2 | bundled | — | Built automatically |
+| xz, Python 3 (optional) | `xz-utils`, `python3` | xz 5.2.4, Python 3.8 | Only for the [reproducibility check](#reproducibility) |
+
+### Quick install (Debian/Ubuntu)
 
 ```bash
-./configure --with-qd-includedir=/usr/include --with-qd-libdir=/usr/lib/x86_64-linux-gnu \
-            CXXFLAGS='-O2 -funroll-all-loops -fopenmp' CFLAGS='-O2 -funroll-all-loops -fopenmp' \
-            LDFLAGS='-fopenmp'
-make -j$(nproc)
-nm sdpa_qd | grep -c GOMP     # the binary is static; ldd cannot verify OpenMP
+sudo apt-get update
+sudo apt-get install -y build-essential
+git clone https://github.com/MattiaSabatini/sdpa-qd-omp-simd.git
+cd sdpa-qd-omp-simd
+bash .claude/skills/install-sdpa-omp/scripts/install.sh
 ```
 
-Prefer it automated? This repository packages an agent skill —
-[`.claude/skills/install-sdpa-omp/`](.claude/skills/install-sdpa-omp/) — that performs the
-whole installation (compiler detection, QD-from-source on macOS, the SPOOLES rescue, OpenMP
-verification, smoke test) on Linux and macOS, verified on x86-64 and Apple Silicon. Claude
-Code discovers it automatically in a clone;
-`bash .claude/skills/install-sdpa-omp/scripts/install.sh` also works standalone.
+The script checks that every tool is there, configures with OpenMP and with
+`--enable-fp-contract=off`, builds QD and the solver, solves `example1` and checks that the
+OpenMP runtime is linked. It ends with `DONE`, or with `FATAL` and the log of the step that
+failed. It makes the generic build described below; the binary is `./sdpa_qd`. Options:
+`--prefix DIR` also copies it to `DIR/bin`; `--serial` builds without OpenMP.
 
-### macOS (Apple Silicon) — verified on an M1 Max
+### The same build by hand
 
-Historically this platform had three traps; two are now fixed in-tree and only one remains.
-**Homebrew's `qd` bottle cannot be used**: it is built with Apple clang against libc++, and
-linking with g++ fails on `operator<<(std::ostream&, qd_real const&)` — QD must be built
-from source with the same GCC. (The other two are gone: the tracked
-`config.guess`/`config.sub` are current automake copies that know arm64, and the SPOOLES
-compiler/flags fix is applied automatically by `spooles/Makefile` from
-`spooles/patches/patch-Make.inc`, with a build-log assertion that it took effect — no
-manual `Make.inc` surgery, no re-untar clobbering.)
+Generic binary, for any machine sdpa-qd-omp supports. On x86-64 it picks the AVX-512 or AVX2
+kernels at run time when the CPU has them:
 
 ```bash
-brew install gcc autoconf automake
-GCC=$(ls $(brew --prefix gcc)/bin/gcc-[0-9]* | head -1)   # resolve the current version
-GXX=$(ls $(brew --prefix gcc)/bin/g++-[0-9]* | head -1)   # (brew install may have just upgraded it)
-# QD from source, with the SAME compiler as the solver
-curl -LO https://www.davidhbailey.com/dhbsoftware/qd-2.3.24.tar.gz
-tar xzf qd-2.3.24.tar.gz
-( cd qd-2.3.24 && ./configure CC="$GCC" CXX="$GXX" \
-    --prefix=$HOME/qd-gcc --enable-fortran=no && make -j8 && make install )
-
-./configure CC="$GCC" CXX="$GXX" \
-            --with-qd-includedir=$HOME/qd-gcc/include --with-qd-libdir=$HOME/qd-gcc/lib \
-            CXXFLAGS='-O2 -funroll-all-loops -fopenmp' \
-            CFLAGS='-O2 -funroll-all-loops -fopenmp' LDFLAGS='-fopenmp'
-make -j8
-nm sdpa_qd | grep -c GOMP       # non-zero when OpenMP is really in
+./configure --enable-openmp --enable-fp-contract=off
+make -j"$(nproc)"
 ```
 
-License: GPL v2, unchanged (`COPYING`); original SDPA authors retain copyright.
+- `--enable-openmp` builds the threaded solver; configure stops if the compiler has no OpenMP.
+- `--enable-fp-contract=off` stops the compiler from fusing multiplications and additions in the
+  quad-double code, in the solver and in QD. It matters on compilers that target FMA by default
+  (GCC 15 on Ubuntu 26.04 targets x86-64-v3): without it they fuse that code and leave the SIMD
+  kernels out. Elsewhere it changes nothing. Details:
+  [custom compiler flags](doc/verification.md#custom-compiler-flags).
+- `make -j"$(nproc)"` builds QD (about a minute), SPOOLES and the solver on all cores. It has
+  nothing to do with the number of threads the solver uses (see [Usage](#usage)).
 
-## Exit status
+Fastest build: **x86-64 with FMA only** (Intel Haswell 2013+, AMD Piledriver 2012+). On a CPU
+without FMA it stops with an illegal-instruction error; it never gives a different answer. On
+aarch64 use the generic build, which already uses FMA in QD there.
 
-Scripts that loop over problems can rely on the exit code:
+```bash
+./configure --enable-openmp --enable-fp-contract=off --enable-qd-fma=gnu \
+            CXXFLAGS="-g -O2 -mfma" CFLAGS="-g -O2 -mfma"
+make -j"$(nproc)"
+```
 
-| outcome | exit |
+`--enable-qd-fma=gnu` and `-mfma` let QD compute the error of each product with one FMA
+instruction instead of Dekker's splitting. That error is exact either way, so the results are
+the same; full solves are about 1.2× faster with the AVX-512 kernels and 1.1× with the AVX2
+ones ([measurements](doc/performance.md#fma-build)). If you override `CXXFLAGS` or `CFLAGS` in
+other ways, see [custom compiler flags](doc/verification.md#custom-compiler-flags).
+
+### Check the installation
+
+```bash
+./sdpa_qd -ds example1.dat-s -o example1.out -p param.sdpa
+grep -E 'phase.value|objValPrimal' example1.out   # pdOPT and -4.1899999999999999e+01
+nm sdpa_qd | grep -c GOMP                         # more than 0: OpenMP is linked
+nm -C sdpa_qd | grep -c 'qd_simd::avx2'           # more than 0: the SIMD kernels are compiled in
+```
+
+The binary links QD and OpenMP statically, so use `nm`, not `ldd`. If the last line prints 0,
+the build runs the scalar loops: the same results, without the speed-up. The usual cause is a
+compiler that targets FMA, configured without `--enable-fp-contract=off`. Whether the CPU can
+use the kernels is decided at run time. To check that the results are identical, see
+[Reproducibility](#reproducibility).
+
+### QD version
+
+The results depend on the version of QD, not only on this code, so QD 2.3.23 is bundled in
+[`qdlib/`](qdlib) (unmodified, with its BSD-LBNL licence) and linked statically. QD 2.3.24
+computes the `qd_real` square root with a new algorithm (Heron's iteration), which gives
+slightly different results from 2.3.22 and 2.3.23. With 2.3.24 every final state of the
+reproducibility battery differs from the reference, and three problems take a different number
+of iterations (`arch0`: 85 instead of 89). Both are quad-double results, but they are not the
+same ones. QD 2.3.22 and 2.3.23 give identical results: their inline headers are the same and
+the square root did not change.
+
+A QD installed on the system can be used instead, with `--with-system-qd` or with its
+directories:
+
+```bash
+./configure --enable-openmp --enable-fp-contract=off \
+            --with-qd-includedir=/usr/include --with-qd-libdir=/usr/lib/x86_64-linux-gnu
+```
+
+The values above are those of Debian and Ubuntu's `libqd-dev` on x86-64 (QD 2.3.22 on Ubuntu
+20.04, 2.3.23 on Ubuntu 26.04). With the installer, set `QD_DIR` to QD's installation prefix.
+A system QD keeps the flags it was built with, which `--enable-fp-contract` cannot change, and
+only 2.3.22 or 2.3.23 reproduce the published results. Whatever you use, record the QD version
+together with the commit of this repository.
+
+### macOS and other systems
+
+- **macOS:** `brew install gcc automake`, then the same script. It uses Homebrew's GCC (Apple
+  clang has no OpenMP), and configure builds the bundled QD with it. The script was verified on
+  Apple Silicon for sdpa-qd-omp; the changes of this repository have not been run on macOS. The
+  SIMD kernels are x86-64 only, so Apple Silicon runs the scalar loops. Manual steps:
+  [README.sdpa-qd-omp.md](README.sdpa-qd-omp.md); add `--enable-fp-contract=off` to its
+  `./configure` line and leave out the QD directories.
+- **Other Linux distributions:** install GCC and make, then run the script or build by hand as
+  above.
+
+## Usage
+
+```bash
+OMP_NUM_THREADS=4 ./sdpa_qd -ds problem.dat-s -o problem.out -p param.sdpa
+```
+
+Input, output and parameter files and exit statuses are as for sdpa-qd-omp. Set
+`OMP_NUM_THREADS` to the number of physical cores. Optional environment variables:
+
+| Variable | Effect |
 |---|---|
-| solver ran to any stopping condition (`pdOPT`, `pdFEAS`, `pFEAS`, `dFEAS`, `pdINF`, `pINF_dFEAS`, `pFEAS_dINF`, `pUNBD`, `dUNBD`, `noINFO`) | **0** |
-| iteration limit reached | **0** |
-| infeasibility / unboundedness detected | **0** |
-| malformed input, unreadable file, invalid parameter | **1** with a diagnostic (line-numbered for data files) |
-| numerical failure with nothing valid to print -- no iteration completed, or the updated `X`/`Z` left the cone **and the rollback could not be refactored** | **2**, `solveStatus = FAILURE` in the result file, no solution section |
-| recoverable late failure after `k` good iterations -- a Schur factorisation failure, or an `X`/`Z` update that left the cone and was **rolled back**; the last valid iterate is printed and labelled | **3**, `solveStatus = PARTIAL`, `failureIteration = k` in the result file |
+| `SDPA_SIMD=0` | Use the original scalar loops (same results, slower) |
+| `SDPA_SIMD=2` | Use AVX2 at most, even on an AVX-512 CPU |
+| `SDPA_STATE_DIGEST=1` | Print a 64-bit hash of every bit of the final iterate, to compare runs and builds |
+| `SDPA_F3_CHECK=1` | Recompute every SIMD-computed F3 entry with the scalar code and abort on any difference (slow; for testing) |
 
-Infeasibility and the iteration limit are valid mathematical results, not errors. Upstream
-exited 0 on *every* path -- including fatal errors -- so a crashed run was indistinguishable
-from a solved one in any harness that checks exit codes.
+## Changes
+
+On top of sdpa-qd-omp `450f2e5`; the source explains, next to each change, why it cannot alter a
+result:
+
+- `SDPA_STATE_DIGEST` and a reproducibility battery in [`bench/repro/`](bench/repro/).
+- Bug fix: keep the `--enable-fp-contract` flag when `CXXFLAGS` is overridden at make time.
+- Exact shortcut in `calF3` for ±1 constraint coefficients.
+- AVX2 kernel for the quad-double axpy in the Cholesky updates (`Rgemm`, `Rsyrk`).
+- AVX2 kernels for the triangular solves (`Rtrsm`).
+- Dense F3 Schur-complement entries computed four at a time with AVX2.
+- AVX-512 versions of the Cholesky kernels.
+- Dense F3 entries computed eight at a time with AVX-512.
+- QD 2.3.23 bundled in [`qdlib/`](qdlib) and built with the solver's compiler and contraction
+  pin; `--with-system-qd` uses an installed QD as before.
+- `--enable-qd-fma` builds the bundled QD with hardware FMA.
+
+All SIMD code is chosen at run time. The accumulation order and the threading are exactly those
+of sdpa-qd-omp.
+
+## Results
+
+Full solves at 4 threads, median of 3 interleaved runs, Intel Core i7-1065G7 (AVX-512). The AVX2
+row is the same binary with `SDPA_SIMD=2`, which is what a CPU without AVX-512 runs:
+
+| Solver | theta2 (m = 498) | truss8 (m = 496) | arch0 (m = 174) |
+|---|---:|---:|---:|
+| nakatamaho/sdpa-qd `766eef3` (serial) | 129.81 s | 185.61 s | 254.32 s |
+| sdpa-qd-omp `450f2e5` | 70.40 s | 99.91 s | 125.84 s |
+| **sdpa-qd-omp-simd**, AVX2 | **33.40 s (2.11×)** | **48.47 s (2.06×)** | **57.79 s (2.18×)** |
+| **sdpa-qd-omp-simd**, AVX-512 | **25.82 s (2.73×)** | **38.38 s (2.60×)** | **44.87 s (2.80×)** |
+
+Speed-ups are relative to sdpa-qd-omp. Every solver was built with Ubuntu's QD 2.3.22; the
+bundled QD 2.3.23 is as fast within the noise. nakatamaho/sdpa-qd has no OpenMP, so it runs on
+one core.
+Details, the AVX-512 measurements and the effect of each commit:
+[doc/performance.md](doc/performance.md).
+
+## Reproducibility
+
+On 10 problems (9 from SDPLIB plus `example1`), at 1, 2 and 4 threads with repeated runs, every
+SIMD path (scalar, AVX2, AVX-512) gives the same final-state digest as sdpa-qd-omp `450f2e5`,
+with Ubuntu's QD 2.3.22 and with the bundled QD 2.3.23; so do the FMA build (AVX-512 and scalar
+paths) and the full solves above. `SDPA_F3_CHECK` compared the 87.2 million SIMD-computed F3
+entries of 11 SDPLIB problems with the scalar code, at both vector widths: no difference. To
+check a build on your own machine:
+
+```bash
+bench/repro/repro_check.sh ./sdpa_qd mine.tsv
+python3 bench/repro/compare_digests.py bench/repro/results/ref.tsv mine.tsv
+```
+
+When you report results, record the commit of this repository. Because the results are the same,
+a run can be reproduced with any SIMD path, and with sdpa-qd-omp itself.
+
+Why each change leaves the results unchanged, the full tables, platform support and limits:
+[doc/verification.md](doc/verification.md).
+
+## Licence
+
+This is free software, distributed under the same terms as the work it derives from. It comes with
+**no warranty**; see the licence texts.
+
+| Component | Licence | Where |
+|---|---|---|
+| SDPA sources (`sdpa_*.cpp/.h`, `sdpa_f3simd.inc`) and the scripts in `bench/repro/` | GNU GPL, version 2 or (at your option) any later version | [COPYING](COPYING) and each file's header |
+| mpack (`mpack/`), including the new `mpack/qd_simd.h` and `mpack/qd_simd_ops.inc`; the kernel tests `tests/qd_simd_check.cpp` and `bench/qd_nt_kernel_check.cpp` | GNU LGPL version 3 | each file's header |
+| QD 2.3.23 (bundled source archive, unmodified) | BSD-LBNL | [qdlib/COPYING](qdlib/COPYING) |
+| SPOOLES 2.2 (bundled source archive) | public domain | inside `spooles/archive/` |
+| SDPLIB test problems (`SDPLIB/`): test data only, not linked into the solver | GNU GPL version 3 | [SDPLIB/LICENSE](SDPLIB/LICENSE) |
+
+As GPLv2 §2(a) and LGPL-3 §4(a) require, every source file changed here carries a dated notice
+naming its own licence; sdpa-qd-omp's checker (`bash .github/check_notices.sh .`) enforces this
+in CI. Copyright in the original code stays with the SDPA Project, Maho Nakata and the
+sdpa-qd-omp authors. The additions are contributed under the licence of the file they are in.

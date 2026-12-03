@@ -10,12 +10,11 @@
 #
 # MODIFIED (GPLv2 2a notice), 2026-08-04: build QD with hardware FMA on aarch64 only, and
 # namespace the QD cache by that choice. See git log.
+# MODIFIED (GPLv2 2a notice), 2026-12-03, sdpa-qd-omp-simd: configure qd with
+# --enable-fp-contract=off.
+# MODIFIED (GPLv2 2a notice), 2026-12-03, sdpa-qd-omp-simd: qd uses the QD 2.3.23 bundled in
+# qdlib/ (built by configure) instead of downloading and caching QD 2.3.24.
 set -euo pipefail
-
-QD_VER=2.3.24
-QD_URL="https://www.davidhbailey.com/dhbsoftware/qd-$QD_VER.tar.gz"
-QD_SHA=a47b6c73f86e6421e86a883568dd08e299b20e36c11a99bdfbe50e01bde60e38
-CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/sdpa-omp
 
 usage() {
     cat <<'EOF'
@@ -84,7 +83,7 @@ else
     if [ "$SOLVER" = qd ]; then need nm "binutils"; else need ldd "libc-bin"; fi
 fi
 if [ "$SOLVER" != qd ]; then need autoreconf "autoconf automake libtool"; fi
-if [ "$SOLVER" = qd ]; then need curl "curl"; need tar "tar"; fi
+if [ "$SOLVER" = qd ]; then need tar "tar"; need gzip "gzip"; fi
 if [ -n "$PREFIX" ]; then need install "coreutils"; fi
 note "compiler: $GXX   jobs: $NPROC"
 
@@ -106,60 +105,21 @@ gmp)
     ;;
 dd) CFG+=(--enable-openmp="$OPENMP") ;;
 qd)
-    # TRAP: QD must be built with the SAME compiler family. Homebrew's qd bottle is
-    # clang/libc++ and fails to link against g++ (missing ostream operator<<).
+    # sdpa-qd-omp-simd: QD 2.3.23 is bundled in qdlib/ and configure builds it with the same
+    # $GCC/$GXX as the solver, so it is always the same compiler family (Homebrew's qd bottle
+    # is clang/libc++ and does not link against g++) and the same QD as the published results
+    # (QD 2.3.24 changes them). Hardware FMA in QD follows configure's --enable-qd-fma=auto:
+    # on aarch64 only. QD_DIR=/path uses a QD already installed there instead.
     QD_DIR=${QD_DIR:-}
-    if [ -z "$QD_DIR" ]; then
-        if [ "$OS" != Darwin ] && [ -f /usr/include/qd/qd_real.h ]; then
-            QD_DIR=/usr
-        else
-            # TRAP: QD's configure runs its FMA probe only under `case $host in
-            # powerpc*-*-*)`, so --enable-fma=auto resolves to "none" here and two_prod --
-            # the most-executed primitive in the solver -- compiles the ~17-op Dekker split
-            # instead of p=a*b; err=fma(a,b,-p). Ask for it explicitly, but on aarch64 ONLY:
-            # there fmadd is baseline ISA and __builtin_fma is one instruction, whereas on
-            # x86-64 without -mfma GCC lowers __builtin_fma to a libm CALL that is slower
-            # than the split -- and generic x86-64 is a deliberate choice here so binaries
-            # stay bit-identical across AMD and Intel nodes.
-            QD_FMA_ARGS=()
-            case "$(uname -m)" in
-                aarch64|arm64) QD_FMA_ARGS=(--enable-fma=gnu); QD_FMA_TAG=fma ;;
-                *)             QD_FMA_TAG=nofma ;;
-            esac
-            # Namespace the cache by ABI *and* by the FMA decision: an old library built by
-            # a different compiler, architecture, or two_prod implementation must never be
-            # silently reused. Bumping the tag is what forces a rebuild of caches populated
-            # before 2026-08-04, which contain a non-FMA QD.
-            QD_DIR=$CACHE/qd-$QD_VER-$(uname -m)-gcc$("$GXX" -dumpversion | cut -d. -f1)-$QD_FMA_TAG
-            # .complete is written only after make install succeeds -- a bare
-            # libqd.a left by an interrupted install does not count.
-            if [ ! -f "$QD_DIR/.complete" ]; then
-                command -v sha256sum >/dev/null || command -v shasum >/dev/null \
-                    || die "need sha256sum or shasum to verify the QD download"
-                note "building QD $QD_VER from source with $GXX (cached at $QD_DIR)"
-                rm -rf "$QD_DIR"
-                BUILD=$(mktemp -d "${TMPDIR:-/tmp}/qd-build.XXXXXX")
-                curl -fsSLo "$BUILD/qd.tar.gz" "$QD_URL" \
-                    || { rm -rf "$BUILD"; die "cannot download QD; set QD_DIR to an existing GCC-built QD"; }
-                GOT=$( { sha256sum "$BUILD/qd.tar.gz" 2>/dev/null || shasum -a 256 "$BUILD/qd.tar.gz"; } | awk '{print $1}')
-                [ "$GOT" = "$QD_SHA" ] || { rm -rf "$BUILD"; die "QD tarball sha256 mismatch: got $GOT, expected $QD_SHA"; }
-                tar xzf "$BUILD/qd.tar.gz" -C "$BUILD" \
-                    || { rm -rf "$BUILD"; die "cannot extract the verified QD tarball"; }
-                if ( cd "$BUILD/qd-$QD_VER" && ./configure CC="$GCC" CXX="$GXX" \
-                        --prefix="$QD_DIR" --enable-fortran=no "${QD_FMA_ARGS[@]+"${QD_FMA_ARGS[@]}"}" \
-                        && make -j"$NPROC" && make install
-                   ) >"$LOG/qd-build.log" 2>&1; then
-                    touch "$QD_DIR/.complete"
-                    rm -rf "$BUILD"
-                else
-                    rm -rf "$QD_DIR"   # never leave a half-installed cache to be reused
-                    die "QD build failed; see $LOG/qd-build.log"
-                fi
-            fi
-        fi
+    if [ -n "$QD_DIR" ]; then
+        LIBSUB=lib; [ -d "$QD_DIR/lib/x86_64-linux-gnu" ] && LIBSUB=lib/x86_64-linux-gnu
+        CFG+=(--with-qd-includedir="$QD_DIR/include" --with-qd-libdir="$QD_DIR/$LIBSUB")
     fi
-    LIBSUB=lib; [ -d "$QD_DIR/lib/x86_64-linux-gnu" ] && LIBSUB=lib/x86_64-linux-gnu
-    CFG+=(--with-qd-includedir="$QD_DIR/include" --with-qd-libdir="$QD_DIR/$LIBSUB")
+    # sdpa-qd-omp-simd: compilers that target FMA by default (GCC 15 on Ubuntu 26.04 targets
+    # x86-64-v3; every aarch64 compiler) would otherwise fuse the inline qd_real arithmetic,
+    # and the SIMD kernels of mpack/qd_simd.h, which must match the unfused code, would be
+    # compiled out. Where the target has no FMA the flag changes nothing.
+    CFG+=(--enable-fp-contract=off)
     # TRAP: the 2009 config.guess predates arm64.
     if [ "$OS" = Darwin ]; then
         AM=$(ls -d "$(brew --prefix)"/share/automake-* 2>/dev/null | head -1)

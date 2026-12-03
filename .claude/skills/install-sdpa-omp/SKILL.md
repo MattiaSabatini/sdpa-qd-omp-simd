@@ -28,10 +28,9 @@ the SPOOLES rescue when needed, **verifies OpenMP linkage matches what was reque
 solves the bundled example, checking the objective (≈ −4.19e+01). It starts every build
 from `make clean`, so switching between OpenMP and `--serial` (or changing compilers) in
 the same checkout is safe. Logs go to a temporary directory (named in every FATAL
-message); installer logs, the downloaded QD source and the QD build cache all stay outside
-the solver checkout (QD is sha256-verified, cached under `~/.cache/sdpa-omp/` keyed by
-architecture and GCC version), though autotools may refresh the tracked files listed under
-"Facts" below. `DONE` is printed only after
+message) and stay outside the solver checkout; qd builds the QD 2.3.23 bundled in `qdlib/`
+inside the checkout (nothing is downloaded), and autotools may refresh the tracked files
+listed under "Facts" below. `DONE` is printed only after
 every requested operation — including `--prefix` installation — has succeeded. Treat its
 FATAL messages as authoritative — each names the trap it corresponds to.
 
@@ -55,7 +54,7 @@ To install a sibling solver, clone it first (they are separate repositories):
 | `storage size of 'TZ' isn't known` | strict toolchain hides `struct timezone` even under gcc | `-D_GNU_SOURCE` in SPOOLES CFLAGS (script does this) |
 | link: `Graph_free`/`IV_entries` undefined | incomplete `spooles.a` from an earlier failed pass | delete SPOOLES `.o`s and rebuild it (script's rescue does) |
 | qd: `config.sub ... failed` on arm64 | 2009 `config.guess` predates Apple Silicon | copy `config.guess`/`config.sub` from automake's share dir |
-| qd macOS link: `operator<<(ostream&, qd_real)` undefined | Homebrew qd bottle is clang/libc++; g++ uses libstdc++ | build QD from source with the same GCC (script does; `QD_DIR` overrides) |
+| qd macOS link: `operator<<(ostream&, qd_real)` undefined | Homebrew qd bottle is clang/libc++; g++ uses libstdc++ | use the bundled QD (the default; configure builds it with the same GCC). `QD_DIR` selects a system QD instead |
 | qd: fixes vanish on retry | failed make re-untars SPOOLES over your edits | fix only after first failure, then `cp spooles.a libspooles.a` to satisfy the target |
 | gmp macOS: GMP test-suite `Bus error: 10` | bundled GMP 6.2.1 predates arm64 | `--with-system-gmp` against `brew install gmp` (script does) |
 | threaded run not faster | binary is serial, or threads unpinned/oversubscribed | check gomp linkage (qd is static: use `nm \| grep GOMP`, not ldd); pin cores |
