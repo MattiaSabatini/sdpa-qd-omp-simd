@@ -65,6 +65,11 @@ sdpa_qd_LDADD = $(pthread_lib) -L$(SPOOLES_LIBDIR) -lspooles -L$(QD_LIBDIR) -lqd
 sdpa_qd_CXXFLAGS= $(pthread_cflags) -I$(SPOOLES_INCLUDEDIR) -DUseMETIS=0 -D___MPACK_BUILD_WITH_QD___ -I$(QD_INCLUDEDIR) $(OPENMPFLAGS) -I./mpack $(FPCONTRACT_FLAG)
 endif
 
+# MODIFIED (GPLv2 2a notice), 2026-12-03, sdpa-qd-omp-simd: the bundled QD (qdlib/) is built
+# before the solver unless --with-system-qd is given; configure sets QD_SUBDIR to qdlib or to
+# nothing. Makefile.in is hand-patched to match (QD_* variables, SUBDIRS, DIST_SUBDIRS).
 if BUILD_SPOOLES
-SUBDIRS = spooles
+SPOOLES_SUBDIR = spooles
 endif
+SUBDIRS = $(QD_SUBDIR) $(SPOOLES_SUBDIR)
+DIST_SUBDIRS = qdlib spooles

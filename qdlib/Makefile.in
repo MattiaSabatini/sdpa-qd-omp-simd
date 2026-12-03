@@ -1,0 +1,65 @@
+# NEW FILE, 2026-12-03, sdpa-qd-omp-simd (GPLv2 2a notice): builds the bundled QD.
+#
+# archive/qd-2.3.23.tar.gz is QD 2.3.23 by Y. Hida, X. S. Li and D. H. Bailey, unmodified
+# (sha256 b3eaf41ce413ec08f348ee73e606bd3ff9203e411c377c3c0467f89acf69ee26), under the
+# BSD-LBNL licence in COPYING. It is built into build/i, where configure points
+# QD_INCLUDEDIR and QD_LIBDIR unless --with-system-qd is given.
+#
+# WHY 2.3.23.  QD 2.3.24 computes qd_real sqrt differently, and the solver's results change
+# with it (every final state of the reproducibility battery, and the iteration counts of
+# hinf1, control2 and arch0). 2.3.22 and 2.3.23 give the published results.
+#
+# WHY THIS FILE IS GENERATED.  Unlike spooles/Makefile, configure writes qdlib/Makefile from
+# this file, so the QD build gets the compiler, the contraction pin and the target flags
+# chosen there: QD_FLAGS is QD's own default "-g -O2", plus any -m... flags from CXXFLAGS, plus
+# -ffp-contract=... when --enable-fp-contract pins it. Without the pin, a compiler that
+# targets FMA by default would fuse QD's out-of-line routines (operator/, sqrt) and change
+# the results. The flags are also put on QD's own make line, so a make-time override such
+# as `make CXXFLAGS=...` at the top level cannot replace them.
+QDVERSION = 2.3.23
+CC = @CC@
+CXX = @CXX@
+QD_FLAGS = @QD_FLAGS@
+QD_PIN = @QD_PIN@
+
+QDSRC = build/qd-$(QDVERSION)
+QDLIB = build/i/lib/libqd.a
+QD_SUBMAKE = CFLAGS='$(QD_FLAGS)' CXXFLAGS='$(QD_FLAGS)'
+
+all: $(QDLIB)
+
+# Depends on Makefile: configure rewrites it on every run, so a new pin, new target flags
+# or another compiler rebuild QD instead of reusing a library built otherwise.
+$(QDLIB): Makefile
+	rm -rf build ; mkdir build
+	cd build && gzip -dc ../archive/qd-$(QDVERSION).tar.gz | tar xf -
+	prefix=`pwd`/build/i ; cd $(QDSRC) && \
+	  ./configure --prefix="$$prefix" --disable-shared --enable-fortran=no \
+	    CC='$(CC)' CXX='$(CXX)' CFLAGS='$(QD_FLAGS)' CXXFLAGS='$(QD_FLAGS)' \
+	    > ../qd-configure.log 2>&1 \
+	  || { cat ../qd-configure.log >&2 ; \
+	       echo "QD configure FAILED; full log: qdlib/build/qd-configure.log" >&2 ; exit 1 ; }
+	( cd $(QDSRC) && $(MAKE) $(QD_SUBMAKE) && $(MAKE) $(QD_SUBMAKE) install ) \
+	    > build/qd-build.log 2>&1 \
+	  || { cat build/qd-build.log >&2 ; \
+	       echo "QD build FAILED; full log: qdlib/build/qd-build.log" >&2 ; exit 1 ; }
+	@if test -n "$(QD_PIN)"; then \
+	  grep -q -- '$(QD_PIN)' build/qd-build.log \
+	  || { echo "ERROR: no QD compile line carries $(QD_PIN)" >&2 ; exit 1 ; } ; \
+	fi
+	@test -s $(QDLIB) && test -s build/i/include/qd/qd_real.h \
+	  || { echo "ERROR: QD reported success but $(QDLIB) or qd_real.h is missing" >&2 ; exit 1 ; }
+	@echo "QD $(QDVERSION) built with CXX=$(CXX) CXXFLAGS='$(QD_FLAGS)'; log qdlib/build/qd-build.log"
+
+# Nothing of QD is installed: the solver links libqd.a statically from build/i.
+install install-exec install-data uninstall installcheck check \
+info dvi pdf ps html tags ctags dist distdir:
+
+clean mostlyclean:
+	rm -rf build
+
+distclean maintainer-clean: clean
+	rm -f Makefile
+
+.PHONY: all install install-exec install-data uninstall installcheck check \
+	info dvi pdf ps html tags ctags dist distdir clean mostlyclean distclean maintainer-clean

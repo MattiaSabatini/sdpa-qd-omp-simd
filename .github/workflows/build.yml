@@ -325,8 +325,7 @@ jobs:
           build() {   # $1 = directory, then make arguments
             d=$1; shift
             rm -rf "$d" && mkdir "$d" && git archive HEAD | tar -x -C "$d"
-            ( cd "$d" && ./configure --enable-openmp --enable-fp-contract=off \
-                --with-qd-includedir=/usr/include --with-qd-libdir=/usr/lib/x86_64-linux-gnu >/dev/null \
+            ( cd "$d" && ./configure --enable-openmp --enable-fp-contract=off >/dev/null \
               && make -j"$(nproc)" "$@" > build.log 2>&1 ) || { tail -30 "$d/build.log" >&2; exit 1; }
           }
           build /tmp/pin
@@ -360,8 +359,7 @@ jobs:
         run: |
           set -euo pipefail
           d=/tmp/f3pin; rm -rf "$d" && mkdir "$d" && git archive HEAD | tar -x -C "$d"
-          ( cd "$d" && ./configure --enable-openmp --enable-fp-contract=off \
-              --with-qd-includedir=/usr/include --with-qd-libdir=/usr/lib/x86_64-linux-gnu >/dev/null \
+          ( cd "$d" && ./configure --enable-openmp --enable-fp-contract=off >/dev/null \
             && make -j"$(nproc)" > build.log 2>&1 ) || { tail -30 "$d/build.log" >&2; exit 1; }
           for lvl in "" 2; do
           for p in qap5 mcp124-1; do

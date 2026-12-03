@@ -739,6 +739,9 @@ METIS_LIBDIR
 METIS_INCLUDEDIR
 SPOOLES_LIBDIR
 SPOOLES_INCLUDEDIR
+QD_SUBDIR
+QD_PIN
+QD_FLAGS
 CXXCPP
 QD_LIBDIR
 QD_INCLUDEDIR
@@ -761,6 +764,7 @@ with_system_spooles
 with_system_mpack
 with_qd_includedir
 with_qd_libdir
+with_system_qd
 with_mpack_includedir
 with_mpack_libdir
 with_spooles_includedir
@@ -1436,6 +1440,8 @@ Optional Packages:
   --with-system-mpack      Use mpack already on system
   --with-qd-includedir    Gives qd include dir you use(e.g., /usr/local/include).
   --with-qd-libdir    Gives qd lib dir you use(e.g., /usr/local/lib).
+  --with-system-qd        Use a QD already on the system instead of the bundled QD 2.3.23
+                          (implied by --with-qd-includedir or --with-qd-libdir).
   --with-mpack-includedir    Gives mpack include dir you use(e.g., /usr/local/include).
   --with-mpack-libdir    Gives mpack lib dir you use(e.g., /usr/local/lib).
   --with-spooles-includedir    Gives spooles include dir you use(e.g., /usr/local/include/spooles).
@@ -4117,6 +4123,12 @@ if test "${with_qd_libdir+set}" = set; then
 fi
 
 
+# Check whether --with-system-qd was given.
+if test "${with_system_qd+set}" = set; then
+  withval=$with_system_qd;
+fi
+
+
 
 # Check whether --with-mpack-includedir was given.
 if test "${with_mpack_includedir+set}" = set; then
@@ -5448,6 +5460,40 @@ fi
 
 
 
+if test -z "$with_system_qd"; then
+  if test x"$QD_INCLUDEDIR$QD_LIBDIR" != x; then
+    with_system_qd=yes
+  else
+    with_system_qd=no
+  fi
+fi
+QD_SUBDIR=""
+QD_PIN=""
+QD_FLAGS=""
+if test x"$with_system_qd" = xno; then
+  QD_SUBDIR=qdlib
+  case "$enable_fp_contract" in
+    off|on|fast) QD_PIN="-ffp-contract=$enable_fp_contract" ;;
+  esac
+  QD_FLAGS="-g -O2"
+  for qd_flag in $CXXFLAGS; do
+    case "$qd_flag" in
+      -m*) QD_FLAGS="$QD_FLAGS $qd_flag" ;;
+    esac
+  done
+  if test x"$QD_PIN" != x; then
+    QD_FLAGS="$QD_FLAGS $QD_PIN"
+  fi
+  QD_INCLUDEDIR=`pwd`/qdlib/build/i/include
+  QD_LIBDIR=`pwd`/qdlib/build/i/lib
+  echo "QD: bundled QD 2.3.23 (qdlib/), compiled with: $QD_FLAGS" >&6
+fi
+
+
+
+if test x"$with_system_qd" != xno; then
+
+
 if test x$QD_INCLUDEDIR = x; then
 QD_INCLUDEDIR="."
 fi
@@ -5913,6 +5959,7 @@ if test x$HAVE_QD != xyes; then
 $as_echo "$as_me: error: No QD found" >&2;}
    { (exit 1); exit 1; }; }
 fi
+fi
 
 
 
@@ -6183,7 +6230,7 @@ else
 fi
 
 
-ac_config_files="$ac_config_files Makefile"
+ac_config_files="$ac_config_files Makefile qdlib/Makefile"
 
 cat >confcache <<\_ACEOF
 # This file is a shell script that caches the results of configure
@@ -6856,6 +6903,7 @@ do
   case $ac_config_target in
     "depfiles") CONFIG_COMMANDS="$CONFIG_COMMANDS depfiles" ;;
     "Makefile") CONFIG_FILES="$CONFIG_FILES Makefile" ;;
+    "qdlib/Makefile") CONFIG_FILES="$CONFIG_FILES qdlib/Makefile" ;;
 
   *) { { $as_echo "$as_me:$LINENO: error: invalid argument: $ac_config_target" >&5
 $as_echo "$as_me: error: invalid argument: $ac_config_target" >&2;}

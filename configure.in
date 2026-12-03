@@ -28,6 +28,12 @@ AC_ARG_WITH(qd-libdir,
 QD_LIBDIR=$withval
 )
 
+dnl MODIFIED (GPLv2 2a notice), 2026-12-03, sdpa-qd-omp-simd: QD 2.3.23 is bundled in qdlib/
+dnl and built by default; see the "Bundled QD" block below.
+AC_ARG_WITH(system-qd,
+[  --with-system-qd        Use a QD already on the system instead of the bundled QD 2.3.23
+                          (implied by --with-qd-includedir or --with-qd-libdir).],,)
+
 AC_ARG_WITH(mpack-includedir,
 [  --with-mpack-includedir    Gives mpack include dir you use(e.g., /usr/local/include).],
 MPACK_INCLUDEDIR=$withval
@@ -298,6 +304,55 @@ fi
 AC_SUBST(SPOOLES_LIBDIR)
 AC_SUBST(SPOOLES_INCLUDEDIR)
 
+dnl MODIFIED (GPLv2 2a notice), 2026-12-03, sdpa-qd-omp-simd: Bundled QD.
+dnl
+dnl QD 2.3.23 is built from qdlib/archive by qdlib/Makefile (written by AC_OUTPUT below) and
+dnl linked statically, so the results do not depend on the QD installed on the system: QD
+dnl 2.3.24 computes qd_real sqrt differently and changes them. A system QD is still used with
+dnl --with-system-qd, or when --with-qd-includedir or --with-qd-libdir is given, and is then
+dnl checked exactly as before.
+dnl
+dnl QD_FLAGS is what QD is compiled with: autoconf's default "-g -O2", which QD's configure
+dnl would pick itself, plus the target flags (-m...) given in CXXFLAGS, plus the contraction
+dnl pin from --enable-fp-contract. The pin matters most here: operator/ and sqrt are
+dnl out-of-line in libqd.a and could not receive it while QD came from the system (see the
+dnl --enable-fp-contract block).
+dnl
+dnl Plain shell, byte-identical in configure.in and configure, for the reason given in the
+dnl --enable-fp-contract block.
+if test -z "$with_system_qd"; then
+  if test x"$QD_INCLUDEDIR$QD_LIBDIR" != x; then
+    with_system_qd=yes
+  else
+    with_system_qd=no
+  fi
+fi
+QD_SUBDIR=""
+QD_PIN=""
+QD_FLAGS=""
+if test x"$with_system_qd" = xno; then
+  QD_SUBDIR=qdlib
+  case "$enable_fp_contract" in
+    off|on|fast) QD_PIN="-ffp-contract=$enable_fp_contract" ;;
+  esac
+  QD_FLAGS="-g -O2"
+  for qd_flag in $CXXFLAGS; do
+    case "$qd_flag" in
+      -m*) QD_FLAGS="$QD_FLAGS $qd_flag" ;;
+    esac
+  done
+  if test x"$QD_PIN" != x; then
+    QD_FLAGS="$QD_FLAGS $QD_PIN"
+  fi
+  QD_INCLUDEDIR=`pwd`/qdlib/build/i/include
+  QD_LIBDIR=`pwd`/qdlib/build/i/lib
+  echo "QD: bundled QD 2.3.23 (qdlib/), compiled with: $QD_FLAGS" >&6
+fi
+AC_SUBST(QD_SUBDIR)
+AC_SUBST(QD_PIN)
+AC_SUBST(QD_FLAGS)
+
+if test x"$with_system_qd" != xno; then
 dnl Check for QD include and library files
 dnl some dummy settings
 if test x$QD_INCLUDEDIR = x; then
@@ -326,6 +381,7 @@ if test x$HAVE_QD != xyes; then
   echo "Please install QD"
   echo "Double-Double and Quad-Double Arithmetic http://www.cs.berkeley.edu/~yozo/"
   AC_MSG_ERROR([No QD found])
+fi
 fi
 AC_SUBST(QD_LIBDIR)
 AC_SUBST(QD_INCLUDEDIR)
@@ -446,4 +502,4 @@ AC_SUBST(OPENMPFLAGS)
 
 AM_CONDITIONAL(ENABLE_SHARED, test x$enable_shared = xyes)
 
-AC_OUTPUT(Makefile)
+AC_OUTPUT(Makefile qdlib/Makefile)

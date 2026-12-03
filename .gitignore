@@ -56,3 +56,7 @@ desktop.ini
 
 # decompressed test inputs (CI and local runs produce these from the tracked .xz)
 SDPLIB/data/*.dat-s
+
+# bundled QD: qdlib/build is generated; qdlib/Makefile.in is a hand-written source
+qdlib/build/
+!qdlib/Makefile.in
