@@ -742,6 +742,8 @@ SPOOLES_INCLUDEDIR
 QD_SUBDIR
 QD_PIN
 QD_FLAGS
+QD_FMA_ARG
+QD_EXPECT_FMA
 CXXCPP
 QD_LIBDIR
 QD_INCLUDEDIR
@@ -765,6 +767,7 @@ with_system_mpack
 with_qd_includedir
 with_qd_libdir
 with_system_qd
+enable_qd_fma
 with_mpack_includedir
 with_mpack_libdir
 with_spooles_includedir
@@ -1431,6 +1434,8 @@ Optional Features:
 
   --enable-fp-contract=MODE  pin FP contraction: off|on|fast|default (default: default,
                           i.e. add no flag).  See the block after AC_SUBST(CXXFLAGS).
+  --enable-qd-fma=MODE    hardware FMA in the bundled QD: auto (aarch64 only), gnu, no
+                          (default: auto). With gnu on x86-64, add -mfma to CXXFLAGS.
 
 
 Optional Packages:
@@ -4128,6 +4133,11 @@ if test "${with_system_qd+set}" = set; then
   withval=$with_system_qd;
 fi
 
+# Check whether --enable-qd-fma was given.
+if test "${enable_qd_fma+set}" = set; then
+  enableval=$enable_qd_fma;
+fi
+
 
 
 # Check whether --with-mpack-includedir was given.
@@ -5470,8 +5480,31 @@ fi
 QD_SUBDIR=""
 QD_PIN=""
 QD_FLAGS=""
+QD_FMA_ARG=""
+QD_EXPECT_FMA=unknown
+QD_FMA_BAD=no
 if test x"$with_system_qd" = xno; then
   QD_SUBDIR=qdlib
+  if test -z "$enable_qd_fma"; then
+    enable_qd_fma=auto
+  fi
+  case "$enable_qd_fma" in
+    auto)
+      case "$host_cpu" in
+        aarch64|arm64) QD_FMA_ARG="--enable-fma=gnu" ;;
+      esac
+      ;;
+    gnu|yes) QD_FMA_ARG="--enable-fma=gnu" ;;
+    no) QD_FMA_ARG="--enable-fma=no" ;;
+    *)
+      echo "configure: error: bad value '$enable_qd_fma' for --enable-qd-fma (use auto, gnu or no)." >&2
+      QD_FMA_BAD=yes
+      ;;
+  esac
+  case "$QD_FMA_ARG" in
+    --enable-fma=gnu) QD_EXPECT_FMA=yes ;;
+    --enable-fma=no) QD_EXPECT_FMA=no ;;
+  esac
   case "$enable_fp_contract" in
     off|on|fast) QD_PIN="-ffp-contract=$enable_fp_contract" ;;
   esac
@@ -5486,9 +5519,23 @@ if test x"$with_system_qd" = xno; then
   fi
   QD_INCLUDEDIR=`pwd`/qdlib/build/i/include
   QD_LIBDIR=`pwd`/qdlib/build/i/lib
-  echo "QD: bundled QD 2.3.23 (qdlib/), compiled with: $QD_FLAGS" >&6
+  echo "QD: bundled QD 2.3.23 (qdlib/), compiled with: $QD_FLAGS; FMA: ${QD_FMA_ARG:-QD default}" >&6
+  if test x"$QD_EXPECT_FMA" = xyes; then
+    case "$host_cpu" in
+      x86_64|i?86)
+        case " $QD_FLAGS " in
+          *" -mfma "*|*" -march="*) ;;
+          *) echo "configure: WARNING: --enable-qd-fma=gnu without -mfma in CXXFLAGS: QD's fma becomes a slow libm call." >&2 ;;
+        esac
+        ;;
+    esac
+  fi
 fi
-
+if test x"$QD_FMA_BAD" = xyes; then
+  { { $as_echo "$as_me:$LINENO: error: --enable-qd-fma: see the error above" >&5
+$as_echo "$as_me: error: --enable-qd-fma: see the error above" >&2;}
+   { (exit 1); exit 1; }; }
+fi
 
 
 if test x"$with_system_qd" != xno; then

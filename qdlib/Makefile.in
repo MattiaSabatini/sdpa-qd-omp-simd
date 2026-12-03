@@ -16,11 +16,16 @@
 # targets FMA by default would fuse QD's out-of-line routines (operator/, sqrt) and change
 # the results. The flags are also put on QD's own make line, so a make-time override such
 # as `make CXXFLAGS=...` at the top level cannot replace them.
+#
+# QD_FMA_ARG comes from --enable-qd-fma. After the build, the FMA state of the generated
+# qd_config.h is checked against it, because it is invisible in the solver build otherwise.
 QDVERSION = 2.3.23
 CC = @CC@
 CXX = @CXX@
 QD_FLAGS = @QD_FLAGS@
 QD_PIN = @QD_PIN@
+QD_FMA_ARG = @QD_FMA_ARG@
+QD_EXPECT_FMA = @QD_EXPECT_FMA@
 
 QDSRC = build/qd-$(QDVERSION)
 QDLIB = build/i/lib/libqd.a
@@ -28,13 +33,13 @@ QD_SUBMAKE = CFLAGS='$(QD_FLAGS)' CXXFLAGS='$(QD_FLAGS)'
 
 all: $(QDLIB)
 
-# Depends on Makefile: configure rewrites it on every run, so a new pin, new target flags
-# or another compiler rebuild QD instead of reusing a library built otherwise.
+# Depends on Makefile: configure rewrites it on every run, so a new pin, new target flags,
+# a new FMA choice or another compiler rebuild QD instead of reusing a library built otherwise.
 $(QDLIB): Makefile
 	rm -rf build ; mkdir build
 	cd build && gzip -dc ../archive/qd-$(QDVERSION).tar.gz | tar xf -
 	prefix=`pwd`/build/i ; cd $(QDSRC) && \
-	  ./configure --prefix="$$prefix" --disable-shared --enable-fortran=no \
+	  ./configure --prefix="$$prefix" --disable-shared --enable-fortran=no $(QD_FMA_ARG) \
 	    CC='$(CC)' CXX='$(CXX)' CFLAGS='$(QD_FLAGS)' CXXFLAGS='$(QD_FLAGS)' \
 	    > ../qd-configure.log 2>&1 \
 	  || { cat ../qd-configure.log >&2 ; \
@@ -49,7 +54,13 @@ $(QDLIB): Makefile
 	fi
 	@test -s $(QDLIB) && test -s build/i/include/qd/qd_real.h \
 	  || { echo "ERROR: QD reported success but $(QDLIB) or qd_real.h is missing" >&2 ; exit 1 ; }
-	@echo "QD $(QDVERSION) built with CXX=$(CXX) CXXFLAGS='$(QD_FLAGS)'; log qdlib/build/qd-build.log"
+	@if grep -q '^#define QD_FMA(' build/i/include/qd/qd_config.h ; then got=yes ; else got=no ; fi ; \
+	if test "$(QD_EXPECT_FMA)" != unknown && test "$$got" != "$(QD_EXPECT_FMA)" ; then \
+	  echo "ERROR: QD hardware FMA is '$$got' but '$(QD_FMA_ARG)' asked for '$(QD_EXPECT_FMA)'" >&2 ; \
+	  exit 1 ; \
+	fi ; \
+	echo "QD $(QDVERSION) built with CXX=$(CXX) CXXFLAGS='$(QD_FLAGS)', hardware FMA: $$got;" \
+	  "log qdlib/build/qd-build.log"
 
 # Nothing of QD is installed: the solver links libqd.a statically from build/i.
 install install-exec install-data uninstall installcheck check \
