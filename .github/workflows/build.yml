@@ -372,6 +372,42 @@ jobs:
             [ "${n:-0}" -gt 0 ] || { echo "FAIL: $p verified no entries -- the SIMD F3 path did not run" >&2; exit 1; }
           done
           done
+      # MODIFIED from upstream (GPLv2 2a notice), 2026-12-03, sdpa-qd-omp-simd: new step.
+      # A build with contraction pinned off must reproduce the final states of sdpa-qd-omp
+      # 450f2e5 built without contraction (Intel Core i7-1065G7, Ubuntu 20.04, GCC 9.4), on
+      # the runner's widest SIMD path and on the scalar loops. /tmp/pin is the pinned build
+      # of the override step above; its bundled libqd.a must contain no fused multiply-add
+      # (the runner's GCC targets FMA by default, so this shows that the pin reached QD).
+      # A build with --enable-qd-fma=gnu and -mfma, whose QD computes product errors with
+      # FMA, must give the same final states.
+      - name: the pinned build and the FMA build reproduce the reference final states
+        if: matrix.name == 'openmp'
+        run: |
+          set -euo pipefail
+          fma() { grep -c -E 'vfn?m(add|sub)[0-9]+[sp]d' || true; }
+          n=$(objdump -d /tmp/pin/qdlib/build/i/lib/libqd.a | fma)
+          echo "fused multiply-add instructions in the bundled libqd.a: $n"
+          [ "$n" = 0 ] || { echo "FAIL: the contraction pin did not reach the bundled QD" >&2; exit 1; }
+          d=/tmp/qdfma; rm -rf "$d" && mkdir "$d" && git archive HEAD | tar -x -C "$d"
+          ( cd "$d" && ./configure --enable-openmp --enable-fp-contract=off --enable-qd-fma=gnu \
+              CXXFLAGS="-g -O2 -mfma" CFLAGS="-g -O2 -mfma" >/dev/null \
+            && make -j"$(nproc)" > build.log 2>&1 ) || { tail -30 "$d/build.log" >&2; exit 1; }
+          grep -q '^#define QD_FMA(' "$d/qdlib/build/i/include/qd/qd_config.h" \
+            || { echo "FAIL: --enable-qd-fma=gnu built a QD without FMA" >&2; exit 1; }
+          fail=0
+          for ref in control1:13e8ea42569aa59a theta1:68e123db9121e737 truss5:f8aeeb5de34ee068; do
+            p=${ref%%:*}; want=${ref#*:}
+            xz -dkf "SDPLIB/data/$p.dat-s.xz"
+            for b in pin qdfma; do
+            for lvl in "" 0; do
+              SDPA_SIMD=$lvl SDPA_STATE_DIGEST=1 OMP_NUM_THREADS=2 /tmp/$b/sdpa_qd -ds "SDPLIB/data/$p.dat-s" -o ref.out -p param.sdpa >/dev/null 2>&1 || true
+              got=$(sed -n 's/^stateDigest  = \([0-9a-f]*\).*/\1/p' ref.out)
+              echo "$p ($b, SDPA_SIMD=${lvl:-default}): $got, reference $want"
+              [ "$got" = "$want" ] || fail=1
+            done
+            done
+          done
+          [ "$fail" = 0 ] || { echo "FAIL: a final state differs from the reference" >&2; exit 1; }
 # Job C -- -ftrivial-auto-var-init=zero vs =pattern must give identical output.
 # This is the method that found the iMlaenv block-size bug. ASan cannot see an
 # in-bounds uninitialised stack read; this can.
