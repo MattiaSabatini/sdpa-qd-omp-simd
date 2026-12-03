@@ -1,4 +1,4 @@
-# NEW FILE, 2026-12-03, sdpa-qd-omp-simd (GPLv2 2a notice): builds the bundled QD.
+# NEW FILE (GPLv3 or later), 2026-12-03, sdpa-qd-omp-simd: builds the bundled QD.
 #
 # archive/qd-2.3.23.tar.gz is QD 2.3.23 by Y. Hida, X. S. Li and D. H. Bailey, unmodified
 # (sha256 b3eaf41ce413ec08f348ee73e606bd3ff9203e411c377c3c0467f89acf69ee26), under the

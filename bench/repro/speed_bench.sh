@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# NEW FILE (GPLv2 or later), 2026-12-02, sdpa-qd-omp-simd. Distributed under the GNU General
-# Public License, version 2 or (at your option) any later version, like the SDPA sources; see COPYING.
+# NEW FILE (GPLv3 or later), 2026-12-02, sdpa-qd-omp-simd. Distributed under the GNU General
+# Public License, version 3 or (at your option) any later version; see LICENSE.
 # Interleaved speed comparison robust to laptop throttling: every round runs every
 # binary on every problem once, in rotating order; the summary reports the MINIMUM and
 # the median wall time per (binary, problem).  Short iteration caps keep rounds short.

@@ -18,6 +18,8 @@
 # unparenthesised alternation; a shell function shadowing grep with ugrep; and
 # SIGPIPE under pipefail when grep -q exited early). The name and CLI are kept
 # because CI and the release gate reference them.
+# MODIFIED from upstream (GPLv2 2a notice), 2026-12-03, sdpa-qd-omp-simd: files under the GNU GPL,
+# version 3 or later, form their own family; their notice must name GPLv3.
 set -uo pipefail
 exec python3 - "$@" <<'PYEOF'
 import os
@@ -44,6 +46,7 @@ SKIP_DIR = re.compile(r"(^|/)(patches|download|work)/")
 # reported correctly-licensed (review2 §24.2).
 CLAUSE = {"LGPL": re.compile(r"LGPL-3"),
           "GPL": re.compile(r"GPLv2"),
+          "GPL3": re.compile(r"GPLv3"),
           "BSD": re.compile(r"BSD")}
 
 
@@ -51,6 +54,8 @@ def classify(text):
     if "Lesser General Public License" in text:
         return "LGPL"
     if "GNU General Public License" in text:
+        if re.search(r"either version 3 of the License|General Public License,? version 3", text):
+            return "GPL3"
         return "GPL"
     if "Redistribution and use in source and binary" in text:
         return "BSD"
@@ -147,6 +152,7 @@ def check_clone(clone):
 
 # ------------------------------------------------------------------ self-tests
 HEADERS = {"GPL": "GNU General Public License",
+           "GPL3": "GNU General Public License as published by the Free Software Foundation, either version 3 of the License",
            "LGPL": "GNU Lesser General Public License",
            "BSD": "Redistribution and use in source and binary forms"}
 
@@ -182,6 +188,8 @@ def self_test():
         ("unknown licence header", "/* Proprietary, all rights reserved */\n/* MODIFIED from upstream (GPLv2 2a notice), 2026-08-09: x. */\nint x=1;\n", "a.cpp", False),
         ("missing notice", "/* %s */\nint x=1;\n" % HEADERS["GPL"], "a.cpp", False),
         ("alternate extension .inc is covered", "/* %s */\nint x=1;\n" % HEADERS["GPL"], "a.inc", False),
+        ("well-formed GPLv3", "/* %s */\n/* NEW FILE (GPLv3 or later), 2026-12-03: x. */\nint x=1;\n" % HEADERS["GPL3"], "a.cpp", True),
+        ("GPLv3 file, GPLv2 notice", "/* %s */\n/* NEW FILE (GPLv2 or later), 2026-12-03: x. */\nint x=1;\n" % HEADERS["GPL3"], "a.cpp", False),
         ("line-comment notice", "// %s\n// MODIFIED from upstream (GPLv2 2a notice), 2026-08-09: x.\nint x=1;\n" % HEADERS["GPL"], "a.cpp", True),
         # the SIGPIPE regression: a correct notice followed by a very long line
         ("dated notice followed by a 40 KB line", ok_body + "// " + ("z" * 40000) + "\n", "a.cpp", True),

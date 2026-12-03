@@ -2,9 +2,8 @@
 
    Copyright (C) 2026 Mattia Sabatini
 
-   Offered under the GNU Lesser General Public License version 3, like mpack/qd_simd.h,
-   which it tests. */
-/* NEW FILE (LGPL-3; licensed like the mpack/qd_simd.h it tests), 2026-12-02, sdpa-qd-omp-simd.
+   Offered under the GNU General Public License version 3 or later; see LICENSE. */
+/* NEW FILE (GPLv3 or later), 2026-12-02, sdpa-qd-omp-simd.
 
    Build:  g++ -O2 -I./mpack tests/qd_simd_check.cpp -lqd -o qd_simd_check
    Run it once per SIMD path: as is (the widest the CPU has), SDPA_SIMD=2 (AVX2), SDPA_SIMD=0.

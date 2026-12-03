@@ -3,9 +3,9 @@
 This file is a component of SDPA
 Copyright (C) 2026 Mattia Sabatini
 
-This program is free software; you can redistribute it and/or modify
+This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
-the Free Software Foundation; either version 2 of the License, or
+the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
 
 This program is distributed in the hope that it will be useful,
@@ -14,7 +14,7 @@ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 GNU General Public License for more details.
 
 ------------------------------------------------------------- */
-/* NEW FILE (GPLv2 or later), 2026-12-02, sdpa-qd-omp-simd: no upstream file corresponds to it.
+/* NEW FILE (GPLv3 or later), 2026-12-02, sdpa-qd-omp-simd: no upstream file corresponds to it.
 
    F3 Schur-complement entries, one entry per SIMD lane.  Included by sdpa_newton.cpp once
    per vector width, inside a namespace that provides LANES, V, M, Q, the lane-by-lane qd_real

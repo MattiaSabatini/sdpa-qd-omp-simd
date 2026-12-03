@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# NEW FILE (GPLv2 or later), 2026-12-02, sdpa-qd-omp-simd. Distributed under the GNU General
-# Public License, version 2 or (at your option) any later version, like the SDPA sources; see COPYING.
+# NEW FILE (GPLv3 or later), 2026-12-02, sdpa-qd-omp-simd. Distributed under the GNU General
+# Public License, version 3 or (at your option) any later version; see LICENSE.
 """Compare reproducibility batteries.
 
   compare_digests.py ref.tsv [cand.tsv ...]

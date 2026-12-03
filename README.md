@@ -211,13 +211,15 @@ Why each change leaves the results unchanged, the full tables, platform support 
 
 ## Licence
 
-This is free software, distributed under the same terms as the work it derives from. It comes with
-**no warranty**; see the licence texts.
+This is free software, distributed under the GNU General Public License, version 3 or (at your
+option) any later version ([LICENSE](LICENSE)). It comes with **no warranty**; see the licence
+texts.
 
 | Component | Licence | Where |
 |---|---|---|
-| SDPA sources (`sdpa_*.cpp/.h`, `sdpa_f3simd.inc`) and the scripts in `bench/repro/` | GNU GPL, version 2 or (at your option) any later version | [COPYING](COPYING) and each file's header |
-| mpack (`mpack/`), including the new `mpack/qd_simd.h` and `mpack/qd_simd_ops.inc`; the kernel tests `tests/qd_simd_check.cpp` and `bench/qd_nt_kernel_check.cpp` | GNU LGPL version 3 | each file's header |
+| Files added by this repository: `sdpa_f3simd.inc`, `mpack/qd_simd.h`, `mpack/qd_simd_ops.inc`, `tests/qd_simd_check.cpp`, `qdlib/Makefile.in`, `bench/repro/` | GNU GPL, version 3 or (at your option) any later version | [LICENSE](LICENSE) and each file's header |
+| SDPA sources (`sdpa_*.cpp/.h`) | GNU GPL, version 2 or (at your option) any later version, which allows distribution under version 3 | [COPYING](COPYING) (text of version 2) and each file's header |
+| mpack (`mpack/`) and the kernel test `bench/qd_nt_kernel_check.cpp` | GNU LGPL version 3 | each file's header |
 | QD 2.3.23 (bundled source archive, unmodified) | BSD-LBNL | [qdlib/COPYING](qdlib/COPYING) |
 | SPOOLES 2.2 (bundled source archive) | public domain | inside `spooles/archive/` |
 | SDPLIB test problems (`SDPLIB/`): test data only, not linked into the solver | GNU GPL version 3 | [SDPLIB/LICENSE](SDPLIB/LICENSE) |
@@ -225,4 +227,5 @@ This is free software, distributed under the same terms as the work it derives f
 As GPLv2 §2(a) and LGPL-3 §4(a) require, every source file changed here carries a dated notice
 naming its own licence; sdpa-qd-omp's checker (`bash .github/check_notices.sh .`) enforces this
 in CI. Copyright in the original code stays with the SDPA Project, Maho Nakata and the
-sdpa-qd-omp authors. The additions are contributed under the licence of the file they are in.
+sdpa-qd-omp authors. Changes to existing files are contributed under the licence of the file
+they are in.

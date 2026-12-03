@@ -2,9 +2,8 @@
 
    Copyright (C) 2026 Mattia Sabatini
 
-   This file lives in the bundled MPACK tree and is offered under the
-   GNU Lesser General Public License version 3, like the files around it. */
-/* NEW FILE (LGPL-3; this file is LGPL-3 like the MPACK tree it lives in), 2026-12-02,
+   Offered under the GNU General Public License version 3 or later; see LICENSE. */
+/* NEW FILE (GPLv3 or later), 2026-12-02,
    sdpa-qd-omp-simd: no upstream file corresponds to it.
 
    AVX2 version of the qd_real "axpy" statement

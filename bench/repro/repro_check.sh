@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# NEW FILE (GPLv2 or later), 2026-12-02, sdpa-qd-omp-simd. Distributed under the GNU General
-# Public License, version 2 or (at your option) any later version, like the SDPA sources; see COPYING.
+# NEW FILE (GPLv3 or later), 2026-12-02, sdpa-qd-omp-simd. Distributed under the GNU General
+# Public License, version 3 or (at your option) any later version; see LICENSE.
 # Reproducibility battery: run a set of problems at several thread counts (and
 # repeated at the same count) and record the bit-level final-state digest
 # printed by SDPA_STATE_DIGEST=1.
