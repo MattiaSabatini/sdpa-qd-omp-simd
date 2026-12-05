@@ -22,7 +22,11 @@ Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307 USA
 /* MODIFIED from upstream (GPLv2 2a notice), 2026-07-31: per-formula bMat timers reported as worker-seconds. See git log. */
 /* MODIFIED from upstream (GPLv2 2a notice), 2026-08-04: every parameter-file conversion is checked; a malformed entry is diagnosed instead of leaving the default in place. See git log. */
 /* MODIFIED from upstream (GPLv2 2a notice), 2026-08-05: MehrotraCorrector computes C.DxMat and b.DyVec once instead of twice. See git log. */
+/* MODIFIED from upstream (GPLv2 2a notice), 2026-12-05, sdpa-qd-omp-simd: with OpenMP, StepLength::computeStepLength computes the minimum eigenvalue of each (side, block) pair on its own thread, with the serial operations of Jal::getMinEigen, and takes the minimum in the original block order. See git log. */
 #include <sdpa_parts.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 namespace sdpa {
 
@@ -313,11 +317,178 @@ qd_real StepLength::minBlockVector(BlockVector& aVec)
   return ret;
 }
 
+#ifdef _OPENMP
+namespace {
+
+// The minimum eigenvalue of one block, exactly as the SDP loop of Jal::getMinEigen computes it
+// (sdpa_jordan.cpp): Lanczos above 20 rows, otherwise L*D*L**T formed in w2/w1 and Rsyev.
+// v[0..8] are the nine Lanczos vectors (out, b, r, q, qold, w, tmp, diagVec, diagVec2) and v2
+// the Rsteqr/Rsyev workspace. Nothing here reads a value left in the workspaces by an earlier
+// call: the Lanczos routine initialises its vectors and Rsteqr("I...") sets Q to the identity,
+// and the QR branch overwrites w2, w1 and v[0] before reading them.
+void stepMinEigenBlock(qd_real &value, DenseMatrix &lMat, DenseMatrix &dMat, DenseMatrix &w1, DenseMatrix &w2, Vector *v[9], Vector &v2) {
+    if (dMat.nRow > 20) {
+        value = Lal::getMinEigen(lMat, dMat, w1, *v[0], *v[1], *v[2], *v[3], *v[4], *v[5], *v[6], *v[7], *v[8], v2);
+    } else {
+        Lal::let(w2, '=', dMat, 'T', lMat);
+        Lal::let(w1, '=', lMat, '*', w2);
+        Lal::getMinEigenValue(w1, *v[0], v2);
+        value = v[0]->ele[0];
+    }
+}
+
+// What the rest of Jal::getMinEigen does with the block values: the same minimum, in the same
+// order, then the LP blocks.
+qd_real stepMinOverBlocks(DenseLinearSpace &lMat, DenseLinearSpace &xMat, const qd_real *sdp, int stride) {
+    qd_real min = 1.0E50;
+    qd_real value;
+    for (int l = 0; l < xMat.SDP_nBlock; ++l) {
+        value = sdp[l * stride];
+        if (value < min) {
+            min = value;
+        }
+    }
+    for (int l = 0; l < xMat.SOCP_nBlock; ++l) {
+        rError("getMinEigen:: current version does not support SOCP");
+    }
+    for (int l = 0; l < xMat.LP_nBlock; ++l) {
+        value = xMat.LP_block[l] * lMat.LP_block[l] * lMat.LP_block[l];
+        if (value < min) {
+            min = value;
+        }
+    }
+    return min;
+}
+
+// Workspaces for the dual side, so that it can run next to the primal side, which keeps using
+// `work`. A Lanczos block of the dual side takes work.DLS2's block as its Q (the primal side
+// uses work.DLS1's and never touches DLS2 on that path), so only the vectors and the matrices
+// of the blocks of at most 20 rows are new: O(n) per block, plus 2*20*20 elements at most.
+struct DualEigScratch {
+    int nBlock;
+    int *size;
+    BlockVector bv[9];
+    BlockVector bv2;
+    DenseMatrix *w1;
+    DenseMatrix *w2;
+    explicit DualEigScratch(DenseLinearSpace &x) : nBlock(x.SDP_nBlock), size(new int[x.SDP_nBlock]), w1(new DenseMatrix[x.SDP_nBlock]), w2(new DenseMatrix[x.SDP_nBlock]) {
+        int *ws = new int[nBlock];
+        for (int l = 0; l < nBlock; ++l) {
+            size[l] = x.SDP_block[l].nRow;
+            ws[l] = 3 * size[l] - 1 > 1 ? 3 * size[l] - 1 : 1; // as SDP2_BV1 in WorkVariables::initialize
+        }
+        for (int i = 0; i < 9; ++i) {
+            bv[i].initialize(nBlock, size);
+        }
+        bv2.initialize(nBlock, ws);
+        delete[] ws;
+        for (int l = 0; l < nBlock; ++l) {
+            if (size[l] <= 20) {
+                w1[l].initialize(size[l], size[l], DenseMatrix::DENSE);
+                w2[l].initialize(size[l], size[l], DenseMatrix::DENSE);
+            }
+        }
+    }
+    ~DualEigScratch() {
+        delete[] w1;
+        delete[] w2;
+        delete[] size;
+    }
+    bool fits(DenseLinearSpace &x) const {
+        if (x.SDP_nBlock != nBlock) {
+            return false;
+        }
+        for (int l = 0; l < nBlock; ++l) {
+            if (x.SDP_block[l].nRow != size[l]) {
+                return false;
+            }
+        }
+        return true;
+    }
+};
+
+// Returns false, having done nothing, when the serial code should run instead.
+bool computeStepLengthThreaded(StepLength &step, Solutions &currentPt, Newton &newton, WorkVariables &work, ComputeTime &com) {
+    DenseLinearSpace &lX = currentPt.invCholeskyX, &dX = newton.DxMat;
+    DenseLinearSpace &lZ = currentPt.invCholeskyZ, &dZ = newton.DzMat;
+    const int nB = dX.SDP_nBlock;
+    const int nthreads = omp_get_max_threads();
+    if (nB < 1 || nthreads < 2 || omp_in_parallel() || dZ.SDP_nBlock != nB) {
+        return false;
+    }
+    static DualEigScratch *dual = NULL;
+    if (dual == NULL || !dual->fits(dX)) {
+        delete dual;
+        dual = new DualEigScratch(dX);
+    }
+
+    const double t0 = Time::rGetUseTime();
+    // vals[2*l] and vals[2*l+1]: the primal and dual value of block l.
+    const int items = 2 * nB;
+    qd_real *vals = new qd_real[items];
+    double tx = 0.0, tz = 0.0;
+#pragma omp parallel for schedule(dynamic, 1) num_threads(nthreads < items ? nthreads : items) reduction(+ : tx, tz)
+    for (int k = 0; k < items; ++k) {
+        const int l = k / 2;
+        const double ts = Time::rGetUseTime();
+        if (k % 2 == 0) {
+            Vector *v[9] = {&work.SDP_BV1.ele[l], &work.SDP_BV2.ele[l], &work.SDP_BV3.ele[l], &work.SDP_BV4.ele[l], &work.SDP_BV5.ele[l], &work.SDP_BV6.ele[l], &work.SDP_BV7.ele[l], &work.SDP_BV8.ele[l], &work.SDP_BV9.ele[l]};
+            stepMinEigenBlock(vals[k], lX.SDP_block[l], dX.SDP_block[l], work.DLS1.SDP_block[l], work.DLS2.SDP_block[l], v, work.SDP2_BV1.ele[l]);
+            tx += Time::rGetUseTime() - ts;
+        } else {
+            Vector *v[9];
+            for (int i = 0; i < 9; ++i) {
+                v[i] = &dual->bv[i].ele[l];
+            }
+            DenseMatrix &w1 = dZ.SDP_block[l].nRow > 20 ? work.DLS2.SDP_block[l] : dual->w1[l];
+            stepMinEigenBlock(vals[k], lZ.SDP_block[l], dZ.SDP_block[l], w1, dual->w2[l], v, dual->bv2.ele[l]);
+            tz += Time::rGetUseTime() - ts;
+        }
+    }
+
+    // The rest of StepLength::computeStepLength, unchanged.
+    qd_real alphaBD = 100.0;
+    qd_real minxInvDxEigenValue;
+    minxInvDxEigenValue = stepMinOverBlocks(lX, dX, vals, 2);
+    if (-minxInvDxEigenValue > 1.0 / alphaBD) {
+        step.primal = -1.0 / minxInvDxEigenValue;
+        // the limint of primal steplength
+    } else {
+        step.primal = alphaBD;
+    }
+    qd_real minzInvDzEigenValue;
+    minzInvDzEigenValue = stepMinOverBlocks(lZ, dZ, vals + 1, 2);
+    if (-minzInvDzEigenValue > 1.0 / alphaBD) {
+        step.dual = -1.0 / minzInvDzEigenValue;
+        // the limint of dual steplength
+    } else {
+        step.dual = alphaBD;
+    }
+    delete[] vals;
+
+    // The two sides overlap, so their wall time is shared out in proportion to their work.
+    const double wall = Time::rGetUseTime() - t0;
+    const double fx = tx + tz > 0.0 ? tx / (tx + tz) : 0.5;
+    com.EigxMatTime += wall * fx;
+    com.EigzMatTime += wall * (1.0 - fx);
+    return true;
+}
+
+} // namespace
+#endif // _OPENMP
+
 void StepLength::computeStepLength(Solutions& currentPt,
 				   Newton& newton,
 				   WorkVariables& work,
 				   ComputeTime& com)
 {
+#ifdef _OPENMP
+    // The primal and dual sides and the blocks are independent: one thread per (side, block),
+    // each with the serial operations of Jal::getMinEigen, then the minimum in block order.
+    if (computeStepLengthThreaded(*this, currentPt, newton, work, com)) {
+        return;
+    }
+#endif
   qd_real alphaBD = 100.0;
   // calculate  eigenvalues of X^{-1} dX
   TimeStart(START1);
