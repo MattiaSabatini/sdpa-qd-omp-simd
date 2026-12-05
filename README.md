@@ -14,6 +14,12 @@ problems: the Schur-complement assembly (formula F3) and the dense Cholesky fact
 vector lane repeats QD's scalar quad-double operations on its own element, so no rounding
 changes.
 
+The sibling repositories [sdpa-dd-omp-simd](https://github.com/MattiaSabatini/sdpa-dd-omp-simd)
+and [sdpa-gmp-omp-inline](https://github.com/MattiaSabatini/sdpa-gmp-omp-inline) do the same for
+the double-double solver, with SIMD kernels, and for the arbitrary-precision solver, with inline
+exact GMP kernels: an `mpf` number is a run of limbs linked by carries, so there the gain comes
+from inlining the arithmetic instead.
+
 ## Lineage
 
 | | Repository | What it adds |
