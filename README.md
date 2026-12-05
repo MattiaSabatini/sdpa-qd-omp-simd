@@ -173,9 +173,11 @@ result:
 - QD 2.3.23 bundled in [`qdlib/`](qdlib) and built with the solver's compiler and contraction
   pin; `--with-system-qd` uses an installed QD as before.
 - `--enable-qd-fma` builds the bundled QD with hardware FMA.
+- `Rsyrk` and `Rtrsm` of the dense Cholesky on several threads.
+- Step-length eigenvalues computed on several threads, one (side, block) pair per thread.
 
-All SIMD code is chosen at run time. The accumulation order and the threading are exactly those
-of sdpa-qd-omp.
+All SIMD code is chosen at run time. The accumulation order is exactly that of sdpa-qd-omp; the
+parts threaded beyond it never split a sum.
 
 ## Results
 
@@ -194,6 +196,10 @@ bundled QD 2.3.23 is as fast within the noise. nakatamaho/sdpa-qd has no OpenMP,
 one core.
 Details, the AVX-512 measurements and the effect of each commit:
 [doc/performance.md](doc/performance.md).
+
+The table was measured before `Rsyrk`, `Rtrsm` and the step-length eigenvalues were threaded;
+together they gain a further 1.02–1.57× on full solves at 4 threads
+([measurements](doc/performance.md#threaded-cholesky-steps-and-step-length-eigenvalues)).
 
 ## Reproducibility
 

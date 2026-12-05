@@ -110,6 +110,29 @@ dense moment relaxations, the case it was written for. theta2 is dominated by th
 factorisation (commits 4, 5 and 7), arch0 by the F3 assembly (commits 6 and 8). Raw rows:
 [`per_commit.tsv`](../bench/repro/results/per_commit.tsv).
 
+## Threaded Cholesky steps and step-length eigenvalues
+
+Measured on 2026-12-05, same machine, GCC 9.4, the generic build at its default level (AVX-512),
+with the bundled QD 2.3.23. *Before* is the code documented above, *after* the code with the
+threading. Four threads, one per physical core (`taskset -c 0,2,4,6`,
+`OMP_PLACES={0},{2},{4},{6}`), 5 interleaved rounds, minimum wall time; the phase times are SDPA's
+own timers from the output file, minimum over the rounds:
+
+| Problem | SDP blocks | Full solve, before | after | Speed-up | Eigenvalues, before → after | Cholesky, before → after |
+|---|---|---:|---:|---:|---:|---:|
+| truss8 | 34 blocks | 44.81 s | 33.42 s | **1.34×** | 10.18 → 3.49 s | 20.25 → 14.31 s |
+| truss5 | 34 blocks | 7.98 s | 5.09 s | **1.57×** | 2.63 → 0.76 s | 2.82 → 1.81 s |
+| theta2 | 1 block | 31.92 s | 23.07 s | **1.38×** | 2.86 → 1.77 s | 19.15 → 12.12 s |
+| arch0 | 1 block and an LP block | 56.23 s | 47.35 s | **1.19×** | 11.66 → 7.30 s | 3.56 → 2.37 s |
+| mcp124-1 | 1 block | 10.23 s | 8.96 s | **1.14×** | 3.22 → 2.12 s | 0.80 → 0.61 s |
+| control2 | 2 blocks | 2.47 s | 2.43 s | **1.02×** | 0.45 → 0.25 s | 0.50 → 0.53 s |
+
+The eigenvalue phase gains on every problem, most where there are many blocks to share out
+(`truss5`, `truss8`); with one block only the primal and the dual side run side by side. The
+Cholesky phase gains where `Rsyrk` and `Rtrsm` had left three of the four cores waiting; on
+`control2`, whose Schur complement is small (m = 66), it stays within the noise. Raw rows:
+[`threading/phases.tsv`](../bench/repro/results/threading/phases.tsv).
+
 ## Where the gain comes from, and where it stops
 
 - The changes target the two regions that dominate dense problems: the Schur-complement

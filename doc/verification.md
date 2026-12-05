@@ -8,9 +8,9 @@ that was checked, and how to check it on your own machine.
 
 ## Why each change leaves the results unchanged
 
-No change alters the order in which anything is accumulated, and the threading is exactly that of
-sdpa-qd-omp. Each SIMD lane repeats QD's scalar sequence of operations on one independent
-element; nothing is summed across lanes.
+No change alters the order in which anything is accumulated. Each SIMD lane repeats QD's scalar
+sequence of operations on one independent element, and each thread added beyond sdpa-qd-omp
+computes whole elements or whole blocks; nothing is summed across lanes or threads.
 
 | # | Change | Why the result cannot change |
 |---|---|---|
@@ -28,6 +28,17 @@ the solver code, and leave the results unchanged too (see
 [bundled QD and hardware FMA](#bundled-qd-and-hardware-fma)). Commit 11 adds a CI step that
 compares with the reference final states (see [below](#continuous-integration)), and commit 12
 this documentation and the measured results; neither changes code.
+
+Two later commits thread parts that sdpa-qd-omp runs on one thread:
+
+| Change | Why the result cannot change |
+|---|---|
+| Dense Cholesky: `Rsyrk` (lower, no transpose) shares the columns of C among the threads, `Rtrsm` (right, lower, transpose) contiguous ranges of rows of B, in whole groups of 8 rows | Column j of C is written by iteration j alone and row i of B only from row i and from A; each element keeps its serial sequence of operations, on every SIMD path |
+| Step-length eigenvalues: each (side, block) pair on its own thread (`StepLength::computeStepLength`) | Each block runs the serial operations of `Jal::getMinEigen` in workspaces of its own; the minimum over the blocks is taken afterwards in the original block order |
+
+The [battery](#the-reproducibility-battery) was rerun on the threaded code: the same digests on
+the generic build at every SIMD level and on the FMA build at AVX2 and AVX-512 (raw rows in
+[`bench/repro/results/threading/`](../bench/repro/results/threading/)).
 
 The kernels replicate QD's *sloppy* addition and multiplication, the configuration of QD's default
 build, which is how the bundled QD is built, and of Debian/Ubuntu's `libqd-dev`. If the QD you link was configured with `QD_IEEE_ADD`, or

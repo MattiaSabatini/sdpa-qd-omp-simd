@@ -40,3 +40,11 @@ The timing loops were plain shell loops: each round runs every build once, in a 
 records the wall time. To reproduce comparable numbers on your machine, use
 `bench/repro/speed_bench.sh`, which does the same with rotating order and prints minima and
 medians.
+
+`threading/` (2026-12-05, same machine, GCC 9.4, with the bundled QD 2.3.23) belongs to the
+threaded Cholesky steps and step-length eigenvalues:
+
+| File | What it holds |
+|---|---|
+| `threading/phases.tsv` | Full solves at 4 threads, one per physical core, 5 interleaved rounds of the code before (`before`) and after (`after`) the threading: build, problem, round, total seconds, eigenvalue seconds, Cholesky seconds (SDPA's timers) |
+| `threading/battery-generic-scalar.tsv`, `-avx2`, `-avx512`, `threading/battery-fma-avx2.tsv`, `-avx512` | Battery of the threaded code: generic build with `SDPA_SIMD=0`, `SDPA_SIMD=2` and at its default level, FMA build with `SDPA_SIMD=2` and at its default level; all 10/10 give the digests of `ref.tsv` |
