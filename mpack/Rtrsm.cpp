@@ -76,7 +76,12 @@ The matrix X is overwritten on B.
 
 #include <mblas_qd.h>
 /* MODIFIED from upstream (LGPL-3 4a notice), 2026-12-02, sdpa-qd-omp-simd: the inner loops of the Right/Lower/Transpose and Left/Lower/NoTranspose branches replaced by qd_simd::axmy and qd_simd::scale, which give the same results (see qd_simd.h). */
+/* MODIFIED from upstream (LGPL-3 4a notice), 2026-12-05, sdpa-qd-omp-simd: the Right/Lower/Transpose branch shares row ranges of B among OpenMP threads; each element keeps its serial sequence of operations. See git log. */
 #include "qd_simd.h"
+#include "mpack_omp_tuning.h"
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 void
 Rtrsm(const char *side, const char *uplo, const char *transa, const char *diag,
@@ -276,19 +281,37 @@ Rtrsm(const char *side, const char *uplo, const char *transa, const char *diag,
 		    }
 		}
 	    } else {
-		for (mpackint k = 0; k < n; k++) {
-		    if (nounit) {
-			temp = One / A[k + k * lda];
-			qd_simd::scale(m, temp, &B[k * ldb]);
-		    }
-		    for (mpackint j = k + 1; j < n; j++) {
-			if (A[j + k * lda] != Zero) {
-			    temp = A[j + k * lda];
-			    qd_simd::axmy(m, temp, &B[k * ldb], &B[j * ldb]);
+		// Row i of B is updated only from row i itself and from A, so contiguous row
+		// ranges (whole groups of 8 rows, for the SIMD kernels) are shared out; each
+		// element keeps its serial sequence of operations, and the result does not
+		// depend on the number of threads.
+#pragma omp parallel if ((double)m * (double)n * (double)n / 2.0 >= MPACK_OMP_MIN_TRSM_WORK && m >= 16 && !omp_in_parallel())
+		{
+		    int nt = 1, tid = 0;
+#ifdef _OPENMP
+		    nt = omp_get_num_threads();
+		    tid = omp_get_thread_num();
+#endif
+		    const mpackint groups = (m + 7) / 8;
+		    const mpackint i0 = 8 * (groups * tid / nt);
+		    const mpackint i1e = 8 * (groups * (tid + 1) / nt);
+		    const mpackint i1 = i1e < m ? i1e : m;
+		    const mpackint mm = i1 - i0;
+		    qd_real t;
+		    for (mpackint k = 0; mm > 0 && k < n; k++) {
+			if (nounit) {
+			    t = One / A[k + k * lda];
+			    qd_simd::scale(mm, t, &B[i0 + k * ldb]);
 			}
-		    }
-		    if (alpha != One) {
-			qd_simd::scale(m, alpha, &B[k * ldb]);
+			for (mpackint j = k + 1; j < n; j++) {
+			    if (A[j + k * lda] != Zero) {
+				t = A[j + k * lda];
+				qd_simd::axmy(mm, t, &B[i0 + k * ldb], &B[i0 + j * ldb]);
+			    }
+			}
+			if (alpha != One) {
+			    qd_simd::scale(mm, alpha, &B[i0 + k * ldb]);
+			}
 		    }
 		}
 	    }

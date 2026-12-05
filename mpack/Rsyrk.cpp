@@ -76,7 +76,12 @@ in the second case.
 
 #include <mblas_qd.h>
 /* MODIFIED from upstream (LGPL-3 4a notice), 2026-12-02, sdpa-qd-omp-simd: innermost axpy loop replaced by qd_simd::axpy, which gives the same results (see qd_simd.h). */
+/* MODIFIED from upstream (LGPL-3 4a notice), 2026-12-05, sdpa-qd-omp-simd: the lower/no-transpose branch shares the columns of C among OpenMP threads; each element keeps its serial sequence of operations. See git log. */
 #include "qd_simd.h"
+#include "mpack_omp_tuning.h"
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 void
 Rsyrk(const char *uplo, const char *trans, mpackint n, mpackint k, qd_real alpha,
@@ -172,6 +177,10 @@ Rsyrk(const char *uplo, const char *trans, mpackint n, mpackint k, qd_real alpha
 		}
 	    }
 	} else {
+	    // Column j of C is written by iteration j alone and every iteration reads only A,
+	    // so the columns are shared out; each element keeps its serial sequence of
+	    // operations, and the result does not depend on the number of threads.
+#pragma omp parallel for schedule(dynamic, 1) private(temp) if ((double)n * (double)n * (double)k / 2.0 >= MPACK_OMP_MIN_GEMM_WORK && n >= MPACK_OMP_MIN_GEMM_WIDTH && !omp_in_parallel())
 	    for (mpackint j = 0; j < n; j++) {
 		if (beta == Zero) {
 		    for (mpackint i = j; i < n; i++) {
