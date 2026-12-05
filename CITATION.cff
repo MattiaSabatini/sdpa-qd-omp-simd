@@ -5,6 +5,10 @@ message: >-
 title: "sdpa-qd-omp-simd: a faster build of the quad-double SDP solver SDPA-QD"
 type: software
 authors:
+  - family-names: Nakata
+    given-names: Maho
+  - family-names: Zheng
+    given-names: Zechuan
   - family-names: Sabatini
     given-names: Mattia
     affiliation: "University of Padova"
