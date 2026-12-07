@@ -179,6 +179,9 @@ result:
 - Cholesky trailing update (`Rgemm`) computed by register tiles: 4 rows × 3 columns with AVX2,
   8 rows × 2 columns with AVX-512.
 
+The last three items are new in `v7.1.2-simd.2` (2026-12-07); the others were in
+`v7.1.2-simd.1` (2026-12-03).
+
 All SIMD code is chosen at run time. The accumulation order is exactly that of sdpa-qd-omp; the
 parts threaded beyond it never split a sum.
 

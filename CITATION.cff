@@ -12,8 +12,8 @@ authors:
   - family-names: Sabatini
     given-names: Mattia
     affiliation: "University of Padova"
-version: "v7.1.2-simd.1"
-date-released: "2026-12-03"
+version: "v7.1.2-simd.2"
+date-released: "2026-12-07"
 license: GPL-3.0-or-later
 repository-code: "https://github.com/MattiaSabatini/sdpa-qd-omp-simd"
 keywords:
