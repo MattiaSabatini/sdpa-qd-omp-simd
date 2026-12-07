@@ -154,6 +154,7 @@ Input, output and parameter files and exit statuses are as for sdpa-qd-omp. Set
 |---|---|
 | `SDPA_SIMD=0` | Use the original scalar loops (same results, slower) |
 | `SDPA_SIMD=2` | Use AVX2 at most, even on an AVX-512 CPU |
+| `SDPA_GEMM_TILES=0` | Compute the Cholesky trailing update one column at a time, without register tiles (same results) |
 | `SDPA_STATE_DIGEST=1` | Print a 64-bit hash of every bit of the final iterate, to compare runs and builds |
 | `SDPA_F3_CHECK=1` | Recompute every SIMD-computed F3 entry with the scalar code and abort on any difference (slow; for testing) |
 
@@ -175,6 +176,8 @@ result:
 - `--enable-qd-fma` builds the bundled QD with hardware FMA.
 - `Rsyrk` and `Rtrsm` of the dense Cholesky on several threads.
 - Step-length eigenvalues computed on several threads, one (side, block) pair per thread.
+- Cholesky trailing update (`Rgemm`) computed by register tiles: 4 rows × 3 columns with AVX2,
+  8 rows × 2 columns with AVX-512.
 
 All SIMD code is chosen at run time. The accumulation order is exactly that of sdpa-qd-omp; the
 parts threaded beyond it never split a sum.
@@ -199,7 +202,10 @@ Details, the AVX-512 measurements and the effect of each commit:
 
 The table was measured before `Rsyrk`, `Rtrsm` and the step-length eigenvalues were threaded;
 together they gain a further 1.02–1.57× on full solves at 4 threads
-([measurements](doc/performance.md#threaded-cholesky-steps-and-step-length-eigenvalues)).
+([measurements](doc/performance.md#threaded-cholesky-steps-and-step-length-eigenvalues)). The
+register tiles in the Cholesky update gain 1.07–1.08× on theta3 (10 iterations) and 1.01–1.02×
+on theta2 at 1 thread; at 4 threads their gain is within the noise of the test laptop
+([measurements](doc/performance.md#register-tiles-in-the-cholesky-update)).
 
 ## Reproducibility
 

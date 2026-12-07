@@ -40,6 +40,16 @@ The [battery](#the-reproducibility-battery) was rerun on the threaded code: the 
 the generic build at every SIMD level and on the FMA build at AVX2 and AVX-512 (raw rows in
 [`bench/repro/results/threading/`](../bench/repro/results/threading/)).
 
+A later change computes the Cholesky trailing update (`Rgemm_NT_omp`) by register tiles:
+
+| Change | Why the result cannot change |
+|---|---|
+| Register tiles of 4 rows × 3 columns (AVX2) or 8 rows × 2 columns (AVX-512) kept in registers for the whole `l` loop; `alpha*B` formed once per entry, with the same zero test on `B` | Every element of C receives `C = C + (alpha*B[j,l])*A[i,l]` for l = 0, 1, …, k−1, in that order, each by the lane operations of the axpy kernel; only the loads and stores of C between two values of `l` are gone. Rows left over after the last whole tile use the scalar statement |
+
+`SDPA_GEMM_TILES=0` keeps the column-by-column loop, so one binary can compare the two. The
+battery gives the digests of `ref.tsv` with the tiles, at the default level and with
+`SDPA_SIMD=2` (raw rows in [`bench/repro/results/tiles/`](../bench/repro/results/tiles/)).
+
 The kernels replicate QD's *sloppy* addition and multiplication, the configuration of QD's default
 build, which is how the bundled QD is built, and of Debian/Ubuntu's `libqd-dev`. If the QD you link was configured with `QD_IEEE_ADD`, or
 without `QD_SLOPPY_MUL`, the kernels are compiled out and the scalar loops run.
@@ -53,7 +63,8 @@ That is far from the magnitudes an SDP produces, but it is an assumption.
 length from 0 to 49, from operands drawn to reach every branch of `qd::renorm` (zero components,
 sums that cancel exactly, small integers, mixed magnitudes, signed zeros, infinities, NaN), and
 requires the bits of the scalar statement: 60,000 cases per path, no difference, on the AVX-512,
-AVX2 and scalar paths. The one bit it does not compare is the sign and payload of a NaN, which
+AVX2 and scalar paths. The register tile of `Rgemm_NT_omp` adds 3,000 cases on each SIMD path
+(every k from 1 to 30, every tile width, zero entries of B skipped), also without difference. The one bit it does not compare is the sign and payload of a NaN, which
 IEEE 754 leaves open even between two builds of the scalar code.
 
 ## The reproducibility battery

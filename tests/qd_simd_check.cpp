@@ -13,8 +13,11 @@
    the scalar loop's in every bit.  The one exception is the sign and payload of a NaN:
    IEEE 754 does not fix which NaN an operation on two NaNs returns, and the compiler may
    swap the operands of an addition, so those bits are not fixed even between two builds
-   of the scalar code.  Any NaN therefore matches any NaN; every other bit must agree.  A self-test first proves that a one-bit difference in
-   the lowest component is detected.  Exit status 0 only if every case agrees. */
+   of the scalar code.  Any NaN therefore matches any NaN; every other bit must agree.
+   The register tile of Rgemm_NT_omp (added 2026-12-06) is compared the same way with the
+   scalar statement it replaces, on every k in 1..30 and every tile width, with zero entries
+   of B skipped.  A self-test first proves that a one-bit difference in the lowest component
+   is detected.  Exit status 0 only if every case agrees. */
 #include "qd_simd.h"
 #include <cmath>
 #include <cstdio>
@@ -109,6 +112,42 @@ int main() {
         for (long i = 0; i < m; i++) want[i] = temp * want[i];
         check("scale", m, got, want);
     }
+#if QD_SIMD_HAVE_AVX2
+    // Added 2026-12-06: the register tile of Rgemm_NT_omp against the scalar statement
+    // C = C + t(l, c) * A(r, l) for l = 0, 1, ..., k-1, skipping the zero entries of B.
+    if (qd_simd::tile_rows() > 0) {
+        const long L = qd_simd::tile_rows();
+        for (int rep = 0; rep < 3000; ++rep) {
+            const long k = 1 + rep % 30, ldc = L + I(0, 3), ldt = qd_simd::tile_cols() + I(0, 2);
+            const int nr = 1 + rep % qd_simd::tile_cols();
+            std::vector<qd_real> A(L * k), C(ldc * qd_simd::tile_cols());
+            std::vector<double> Ap(4 * L * k), T(4 * ldt * k);
+            std::vector<unsigned char> M(ldt * k);
+            for (long l = 0; l < k; l++) {
+                for (long r = 0; r < L; r++) {
+                    A[r + L * l] = draw();
+                    for (int q = 0; q < 4; q++) Ap[4 * L * l + L * q + r] = A[r + L * l][q];
+                }
+                for (long c = 0; c < ldt; c++) {
+                    const qd_real t = draw();
+                    M[c + l * ldt] = I(0, 4) != 0;
+                    for (int q = 0; q < 4; q++) T[4 * (c + l * ldt) + q] = t[q];
+                }
+            }
+            for (auto &x : C) x = draw();
+            std::vector<qd_real> got = C, want = C;
+            qd_simd::gemm_nt_tile(k, Ap.data(), T.data(), M.data(), ldt, got.data(), ldc, nr);
+            for (int c = 0; c < nr; c++)
+                for (long l = 0; l < k; l++)
+                    if (M[c + l * ldt]) {
+                        const double *t = &T[4 * (c + l * ldt)];
+                        for (long r = 0; r < L; r++)
+                            want[r + c * ldc] = want[r + c * ldc] + qd_real(t[0], t[1], t[2], t[3]) * A[r + L * l];
+                    }
+            check("gemm_nt_tile", (long)C.size(), got, want);
+        }
+    }
+#endif
     std::printf("%ld cases, %ld different\n", cases, failures);
     return failures != 0;
 }

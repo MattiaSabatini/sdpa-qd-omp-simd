@@ -133,6 +133,51 @@ Cholesky phase gains where `Rsyrk` and `Rtrsm` had left three of the four cores 
 `control2`, whose Schur complement is small (m = 66), it stays within the noise. Raw rows:
 [`threading/phases.tsv`](../bench/repro/results/threading/phases.tsv).
 
+## Register tiles in the Cholesky update
+
+The trailing update of the blocked Cholesky (`Rgemm_NT_omp`) used to run one column at a time:
+for every column and every `l`, one quad-double axpy over the whole column, which reads and
+writes the column again for each `l`. It now keeps a tile of C in registers for the whole `l`
+loop, with the rows of `A` packed once per tile: 4 rows × 3 columns with AVX2, 8 rows × 2 columns
+with AVX-512. Each element still receives the same operations in the same order, so the results
+do not change; `SDPA_GEMM_TILES=0` turns the tiles off.
+
+The gain is smaller than in the double-double sibling: a quad-double multiply-add costs several
+times as many binary64 operations as a double-double one, while the tile saves only the loads and
+stores of C, so the update is limited by arithmetic rather than by memory.
+
+Measured on 2026-12-06/07, same machine, GCC 9.4, the generic build with the bundled QD 2.3.23.
+The same binary with `SDPA_GEMM_TILES=0` (*before*) and without it (*after*), at its default level
+(AVX-512) and with `SDPA_SIMD=2` (AVX2); runs interleaved in the order before, after, after,
+before; minimum wall time and SDPA's own phase timers. One thread (`taskset -c 0`; theta2 4
+rounds, theta3 3 rounds):
+
+| Problem | Path | Before | After | Speed-up | Cholesky, before → after |
+|---|---|---:|---:|---:|---:|
+| theta2 (m = 498), full solve | AVX-512 | 38.56 s | 38.00 s | 1.01× | 23.41 → 22.86 s |
+| theta2 (m = 498), full solve | AVX2 | 57.25 s | 56.18 s | 1.02× | 38.85 → 37.73 s |
+| theta3 (m = 1106), 10 iterations | AVX-512 | 50.23 s | 47.12 s | **1.07×** | 40.66 → 37.19 s |
+| theta3 (m = 1106), 10 iterations | AVX2 | 82.23 s | 76.22 s | **1.08×** | 69.98 → 64.30 s |
+
+Four threads, one per physical core (`taskset -c 0,2,4,6`, `OMP_PLACES={0},{2},{4},{6}`), full
+solves (theta2 7 rounds with AVX-512 and 5 with AVX2, theta3 2 rounds):
+
+| Problem | Path | Before | After | Speed-up | Cholesky, before → after |
+|---|---|---:|---:|---:|---:|
+| theta2 | AVX-512 | 21.89 s | 21.94 s | 1.00× | 11.53 → 11.40 s |
+| theta2 | AVX2 | 26.59 s | 26.20 s | 1.01× | 15.67 → 15.55 s |
+| theta3 | AVX-512 | 143.37 s | 140.80 s | 1.02× | 108.20 → 105.94 s |
+| theta3 | AVX2 | 198.54 s | 196.57 s | 1.01× | 160.73 → 157.40 s |
+
+At one thread every cell gains, in the minima as in the medians, most on the larger Schur matrix
+of theta3. The assembly phase (`Make bMat`), which the change does not touch, serves as a
+control: on theta2 its minimum stayed within 0.5%, on theta3 it was 4% faster in the *after* runs,
+so part of the theta3 gain may be noise; the Cholesky phase itself gained 1.09× there. At
+four threads the Cholesky is limited by memory and synchronisation and the gain is within the
+noise: single runs of the same build varied by up to 1.6× on this laptop. Every run gave the
+same final-state digest before and after. Raw rows:
+[`tiles/phases.tsv`](../bench/repro/results/tiles/phases.tsv).
+
 ## Where the gain comes from, and where it stops
 
 - The changes target the two regions that dominate dense problems: the Schur-complement

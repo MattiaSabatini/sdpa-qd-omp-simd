@@ -14,7 +14,8 @@
  *
  * Case axes (review2 §15.5 corrected the earlier "m/n/k from 1 to 129"):
  * m spans all of {1,2,3,5,17,33,64,65,129}, n the strided subset
- * {1,3,17,64,129}, k the strided subset {1,5,64} -- 135 combinations, still
+ * {1,3,17,64,129}, k the strided subset {1,5,64} plus 200 (added 2026-12-06: k >= 128
+ * takes the register tiles of Rgemm_NT_omp) -- 180 combinations, still
  * crossing the production gate in both directions on every axis --
  * leading-dimension padding 0/3/7, alpha including 0 and negative, beta in
  * {0, 1, 0.37, -1} (0 and 1 are special-cased in the scaling pass), and
@@ -153,6 +154,7 @@ int main()
 {
     if (self_tests()) return 2;
     const int dims[] = {1, 2, 3, 5, 17, 33, 64, 65, 129};
+    const int ks[] = {1, 5, 64, 200};
     const int pads[] = {0, 3, 7};
     const double alphas[] = {1.0, -0.5, 0.0};
     const double betas[] = {0.0, 1.0, 0.37, -1.0};
@@ -164,8 +166,8 @@ int main()
     long cases = 0, failures = 0, total_zeros = 0, gated_on = 0;
     for (unsigned di = 0; di < sizeof(dims) / sizeof(*dims); di++)
     for (unsigned dj = 0; dj < sizeof(dims) / sizeof(*dims); dj += 2)
-    for (unsigned dk = 0; dk < sizeof(dims) / sizeof(*dims); dk += 3) {
-	int m = dims[di], n = dims[dj], k = dims[dk];
+    for (unsigned dk = 0; dk < 3 * sizeof(ks) / sizeof(*ks); dk += 3) {
+	int m = dims[di], n = dims[dj], k = ks[dk / 3];
 	int pad = pads[(di + dj + dk) % 3];
 	int lda = m + pad, ldb = n + pad, ldc = m + pad;
 	double a = alphas[(di + dk) % 3], b = betas[(di + dj) % 4];

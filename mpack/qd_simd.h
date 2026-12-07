@@ -227,6 +227,47 @@ __attribute__((noinline, unused)) static void scale(long m, const qd_real &temp,
         B[m4 + k] = temp * B[m4 + k];
 }
 
+/* Added 2026-12-06: a register tile of Rgemm_NT_omp's main loop, 4 rows x nr columns
+   (nr <= TILE_COLS), for l = 0, 1, ..., k-1:
+
+        C(r, c) = C(r, c) + T(l, c) * A(r, l)      where mask(l, c) != 0
+
+   Ap holds the 4 rows of A packed per l: component 0 of the 4 rows, then components 1, 2, 3.
+   T(l, c) = alpha * B(c, l) is computed by the caller, four doubles per entry, at
+   T + 4 * (c + l * ldt); the mask is the caller's B(c, l) != 0 at M + c + l * ldt.  Each
+   lane runs the statement of axpy above, in the same l order, so the result is the same as
+   that loop's; the difference is that the tile stays in registers for the whole l loop. */
+static const int TILE_ROWS = 4, TILE_COLS = 3;
+__attribute__((noinline, unused)) static void gemm_nt_tile(long k, const double *Ap, const double *T, const unsigned char *M, long ldt, qd_real *C, long ldc, int nr) {
+    Q acc[TILE_COLS];
+#pragma GCC unroll 4
+    for (int c = 0; c < TILE_COLS; c++)
+        if (c < nr) acc[c] = load(C + c * ldc);
+    for (long l = 0; l < k; l++) {
+        Q a;
+        a.c0 = _mm256_loadu_pd(Ap + 16 * l);
+        a.c1 = _mm256_loadu_pd(Ap + 16 * l + 4);
+        a.c2 = _mm256_loadu_pd(Ap + 16 * l + 8);
+        a.c3 = _mm256_loadu_pd(Ap + 16 * l + 12);
+        const double *t = T + 4 * l * ldt;
+        const unsigned char *mk = M + l * ldt;
+#pragma GCC unroll 4
+        for (int c = 0; c < TILE_COLS; c++) {
+            if (c < nr && mk[c]) {
+                Q tb;
+                tb.c0 = _mm256_broadcast_sd(t + 4 * c);
+                tb.c1 = _mm256_broadcast_sd(t + 4 * c + 1);
+                tb.c2 = _mm256_broadcast_sd(t + 4 * c + 2);
+                tb.c3 = _mm256_broadcast_sd(t + 4 * c + 3);
+                acc[c] = q_add(acc[c], q_mul(tb, a));
+            }
+        }
+    }
+#pragma GCC unroll 4
+    for (int c = 0; c < TILE_COLS; c++)
+        if (c < nr) store(C + c * ldc, acc[c]);
+}
+
 } // namespace avx2
 } // namespace qd_simd
 #pragma GCC pop_options
@@ -392,6 +433,39 @@ __attribute__((noinline, unused)) static void scale(long m, const qd_real &temp,
         B[m8 + k] = temp * B[m8 + k];
 }
 
+/* Added 2026-12-06: the register tile of avx2::gemm_nt_tile with 8 rows x nr columns
+   (nr <= TILE_COLS); Ap holds component 0 of the 8 rows, then components 1, 2, 3. */
+static const int TILE_ROWS = 8, TILE_COLS = 2;
+__attribute__((noinline, unused)) static void gemm_nt_tile(long k, const double *Ap, const double *T, const unsigned char *M, long ldt, qd_real *C, long ldc, int nr) {
+    Q acc[TILE_COLS];
+#pragma GCC unroll 4
+    for (int c = 0; c < TILE_COLS; c++)
+        if (c < nr) acc[c] = load(C + c * ldc);
+    for (long l = 0; l < k; l++) {
+        Q a;
+        a.c0 = _mm512_loadu_pd(Ap + 32 * l);
+        a.c1 = _mm512_loadu_pd(Ap + 32 * l + 8);
+        a.c2 = _mm512_loadu_pd(Ap + 32 * l + 16);
+        a.c3 = _mm512_loadu_pd(Ap + 32 * l + 24);
+        const double *t = T + 4 * l * ldt;
+        const unsigned char *mk = M + l * ldt;
+#pragma GCC unroll 4
+        for (int c = 0; c < TILE_COLS; c++) {
+            if (c < nr && mk[c]) {
+                Q tb;
+                tb.c0 = _mm512_set1_pd(t[4 * c]);
+                tb.c1 = _mm512_set1_pd(t[4 * c + 1]);
+                tb.c2 = _mm512_set1_pd(t[4 * c + 2]);
+                tb.c3 = _mm512_set1_pd(t[4 * c + 3]);
+                acc[c] = q_add(acc[c], q_mul(tb, a));
+            }
+        }
+    }
+#pragma GCC unroll 4
+    for (int c = 0; c < TILE_COLS; c++)
+        if (c < nr) store(C + c * ldc, acc[c]);
+}
+
 } // namespace avx512
 } // namespace qd_simd
 #pragma GCC pop_options
@@ -448,6 +522,24 @@ __attribute__((unused)) static inline void scale(long m, const qd_real &temp, qd
     for (long i = 0; i < m; i++)
         B[i] = temp * B[i];
 }
+
+#if QD_SIMD_HAVE_AVX2
+/* Added 2026-12-06: the register tile of Rgemm_NT_omp on the widest path the CPU has.
+   tile_rows() is 0 when no tile kernel runs (scalar path); the packing of Ap is described
+   at avx2::gemm_nt_tile. */
+__attribute__((unused)) static inline int tile_rows() {
+    return level() >= 5 ? avx512::TILE_ROWS : level() >= 2 ? avx2::TILE_ROWS : 0;
+}
+__attribute__((unused)) static inline int tile_cols() {
+    return level() >= 5 ? avx512::TILE_COLS : avx2::TILE_COLS;
+}
+__attribute__((unused)) static inline void gemm_nt_tile(long k, const double *Ap, const double *T, const unsigned char *M, long ldt, qd_real *C, long ldc, int nr) {
+    if (level() >= 5)
+        avx512::gemm_nt_tile(k, Ap, T, M, ldt, C, ldc, nr);
+    else
+        avx2::gemm_nt_tile(k, Ap, T, M, ldt, C, ldc, nr);
+}
+#endif
 
 } // namespace qd_simd
 
