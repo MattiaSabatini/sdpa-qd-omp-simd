@@ -394,6 +394,13 @@ jobs:
             && make -j"$(nproc)" > build.log 2>&1 ) || { tail -30 "$d/build.log" >&2; exit 1; }
           grep -q '^#define QD_FMA(' "$d/qdlib/build/i/include/qd/qd_config.h" \
             || { echo "FAIL: --enable-qd-fma=gnu built a QD without FMA" >&2; exit 1; }
+          g++ -O2 -mfma -ffp-contract=off -fopenmp -D___MPACK_BUILD_WITH_QD___ \
+            -I "$d/mpack" -I "$d/qdlib/build/i/include" tests/gemm_tail_check.cpp \
+            "$d/sdpa_qd-Rgemm_NT_omp.o" -L "$d/qdlib/build/i/lib" -lqd -o /tmp/qd_tail_check
+          for t in 1 4; do
+            OMP_NUM_THREADS=$t OMP_DYNAMIC=false /tmp/qd_tail_check
+            OMP_NUM_THREADS=$t OMP_DYNAMIC=false SDPA_SIMD=2 /tmp/qd_tail_check
+          done
           fail=0
           for ref in control1:13e8ea42569aa59a theta1:68e123db9121e737 truss5:f8aeeb5de34ee068; do
             p=${ref%%:*}; want=${ref#*:}
