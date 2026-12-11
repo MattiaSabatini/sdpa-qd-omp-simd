@@ -187,6 +187,34 @@ parts threaded beyond it never split a sum.
 
 ## Results
 
+### Four-column QD backward substitution
+
+For a transposed lower-triangular solve (`Rtrsv`) with unit vector stride
+and size at least 64, the AVX2 kernel updates four independent column sums
+at a time. Each sum visits the same terms in descending order as the scalar
+loop. Dependencies within the four-column group and the diagonal divisions
+remain scalar. The optimization does not change the QD precision or solver
+tolerances. Smaller sizes, other strides and scalar builds keep the old path;
+`SDPA_SIMD=0` also disables the new kernel.
+
+We compared against `53bfab7` on the same prebuilt 763-variable NPA instance,
+with four threads pinned to separate physical cores. Both machines used the
+same two solver binaries, input and parameter file. After one warm-up pair,
+we alternated run order for six measured pairs. The table shows median
+solver-process wall time, excluding matrix construction.
+
+| Machine | Baseline | Updated | Time saved | Paired wins |
+|---|---:|---:|---:|---:|
+| [QRNG, i9-13900K](bench/repro/results/qd-backward-qrng.tsv) | 14.998 s | 14.813 s | 1.23% | 6/6 |
+| [WSL, i7-1065G7](bench/repro/results/qd-backward-wsl.tsv) | 41.780 s | 38.240 s | 8.47% | 5/6 |
+
+Every run reached `pdOPT` in 35 iterations with identical reported objectives,
+feasibility errors and final-state digest (`21c5970a85b21214`). A separate
+scalar-reference check matched bit for bit on 192 kernel cases. The WSL times
+were more variable: the median *within-pair* saving was 6.90%. On a shorter
+five-iteration WSL test the update won only 6 of 12 pairs. These measurements
+support a gain on the full instance, not a speedup on every workload.
+
 ### Incremental QD gains on the i9-13900K
 
 Compared with `fd67d41`, the solver groups independent F3 entries by sparse

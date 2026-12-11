@@ -73,9 +73,40 @@ non-unit, upper or lower triangular matrix.
 */
 
 /* MODIFIED from upstream (LGPL-3 4a notice), 2026-12-11: use QD SIMD for
-   independent, contiguous updates in lower-triangular forward substitution. */
+   independent updates in lower-triangular forward and backward substitution. */
 #include <mblas_qd.h>
 #include "qd_simd.h"
+#if QD_SIMD_HAVE_AVX2
+__attribute__((target("avx2,fma"), optimize("fp-contract=off"), noinline))
+static void backward4(long n, const qd_real *a, long lda, qd_real *x, bool nounit) {
+    using namespace qd_simd::avx2;
+    long end = n;
+    for (; end >= 4; end -= 4) {
+        const long j = end - 4;
+        // Each lane owns one column. Subtract already-solved terms in scalar order.
+        Q acc = load(x + j);
+        for (long i = n - 1; i >= end; --i) {
+            const qd_real *p = a + i + j * lda;
+            const qd_real *ptr[4] = {p, p + lda, p + 2 * lda, p + 3 * lda};
+            acc = q_add(acc, q_neg(q_mul(gather(ptr), broadcast(x[i]))));
+        }
+        store(x + j, acc);
+        // Within the group, later columns must finish before earlier ones.
+        for (long c = end - 1; c >= j; --c) {
+            qd_real sum = x[c];
+            for (long i = end - 1; i > c; --i)
+                sum = sum - a[i + c * lda] * x[i];
+            x[c] = nounit ? sum / a[c + c * lda] : sum;
+        }
+    }
+    for (long c = end - 1; c >= 0; --c) {
+        qd_real sum = x[c];
+        for (long i = n - 1; i > c; --i)
+            sum = sum - a[i + c * lda] * x[i];
+        x[c] = nounit ? sum / a[c + c * lda] : sum;
+    }
+}
+#endif
 
 void
 Rtrsv(const char *uplo, const char *trans, const char *diag, mpackint n,
@@ -177,6 +208,12 @@ Rtrsv(const char *uplo, const char *trans, const char *diag, mpackint n,
 	    }
 	} else {
 	    kx = kx + (n - 1) * incx;
+#if QD_SIMD_HAVE_AVX2
+            if (incx == 1 && n >= 64 && qd_simd::level() >= 2) {
+                backward4(n, A, lda, x, nounit);
+                return;
+            }
+#endif
 	    jx = kx;
 	    for (mpackint j = n - 1; j >= 0; j--) {
 		ix = kx;
