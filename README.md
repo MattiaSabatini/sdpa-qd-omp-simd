@@ -210,6 +210,41 @@ digest `21c5970a85b21214`. The updated binary won all four pairs in each row.
 The quick reproducibility battery also matched the published QD digests on
 all five cases with the repository's standard parameter file.
 
+### Experiment: partial row tiles in the Cholesky update (not promoted)
+
+The tiled QD matrix update can now process its last few rows in the same
+OpenMP loop as full tiles. It repeats a valid row in unused SIMD lanes and
+writes back only real rows. Each result gets the original QD operations in
+the original order. This does not depend on NPA coefficients. The new path
+is selected for a non-nested, fixed-size OpenMP configuration requesting at
+least four threads; smaller teams retain the original scalar remainder.
+
+On the QRNG i9-13900K (GCC 9.4, FMA, pinned P-cores), the 763-variable NPA
+instance gave the following median solver-process times vs. `3d399cd`.
+Four alternating pairs followed a warm-up pair for the short runs; the
+full solve used three measured pairs. Model generation was not timed.
+
+| Run | Threads | Previous | Row-tail update | Change in time |
+|---|---:|---:|---:|---:|
+| 5 iterations | 1 | 6.732 s | 6.733 s | +0.01% |
+| 5 iterations | 2 | 3.497 s | 3.499 s | +0.08% |
+| 5 iterations | 4 | 1.892 s | 1.874 s | −0.97% |
+| 5 iterations | 8 | 1.078 s | 1.058 s | −1.84% |
+| Full solve | 8 | 8.611 s | 8.453 s | −1.84% |
+
+Both binaries reached `pdOPT` in 35 iterations with the same objectives,
+feasibility errors and final-state digest `21c5970a85b21214`. The update
+won all three full-solve pairs. On theta3 at eight threads the five-iteration
+run took 2.02% less time. These are hardware- and problem-specific gains;
+the one- and two-thread timing differences do not establish a speedup.
+See the [full timing table](bench/repro/results/qrng-row-tail.tsv) for controls
+and paired wins. On arch0 with eight threads the candidate took 0.78% more
+time over three pairs, and 0.39% more in a second series of ten pairs
+(four wins). Since both medians were slower, this remains a local experiment,
+not a recommended replacement for main. The kernel regression compares all four QD components and
+padding with the scalar reference, including every row tail for both AVX2
+and AVX-512. AVX-512 correctness was checked separately from QRNG timings.
+
 ### Earlier SDPLIB benchmarks
 
 Full solves at 4 threads, median of 3 interleaved runs, Intel Core i7-1065G7 (AVX-512). The AVX2
