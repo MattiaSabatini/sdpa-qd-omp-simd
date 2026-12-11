@@ -187,6 +187,31 @@ parts threaded beyond it never split a sum.
 
 ## Results
 
+### Incremental QD gains on the i9-13900K
+
+Compared with `fd67d41`, the solver groups independent F3 entries by sparse
+length, packs Cholesky coefficients in the order used by each register tile,
+and uses the QD SIMD subtraction kernel in unit-stride forward substitution.
+Each output element retains its original quad-double operation order.
+
+On the QRNG workstation (GCC 9.4, FMA build, one pinned thread per performance
+core), we ran both binaries on the same prebuilt 763-variable NPA instance.
+Wall times are medians of four alternating pairs after a warm-up pair.
+
+| NPA run | Threads | Baseline | Updated | Time saved |
+|---|---:|---:|---:|---:|
+| 4 iterations | 1 | 5.490 s | 5.218 s | 5.0% |
+| 4 iterations | 4 | 1.570 s | 1.491 s | 5.0% |
+| Full solve, 35 iterations | 8 | 9.018 s | 8.611 s | 4.5% |
+
+Both full solves reached `pdOPT` with `epsilonStar=1e-4` and
+`epsilonDash=1e-12`, matching objectives, feasibility errors and final-state
+digest `21c5970a85b21214`. The updated binary won all four pairs in each row.
+The quick reproducibility battery also matched the published QD digests on
+all five cases with the repository's standard parameter file.
+
+### Earlier SDPLIB benchmarks
+
 Full solves at 4 threads, median of 3 interleaved runs, Intel Core i7-1065G7 (AVX-512). The AVX2
 row is the same binary with `SDPA_SIMD=2`, which is what a CPU without AVX-512 runs:
 
