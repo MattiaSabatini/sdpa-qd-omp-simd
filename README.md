@@ -205,7 +205,7 @@ solver-process wall time, excluding matrix construction.
 
 | Machine | Baseline | Updated | Time saved | Paired wins |
 |---|---:|---:|---:|---:|
-| [QRNG, i9-13900K](bench/repro/results/qd-backward-qrng.tsv) | 14.998 s | 14.813 s | 1.23% | 6/6 |
+| [Intel Core i9-13900K](bench/repro/results/qd-backward-i9-13900k.tsv) | 14.998 s | 14.813 s | 1.23% | 6/6 |
 | [WSL, i7-1065G7](bench/repro/results/qd-backward-wsl.tsv) | 41.780 s | 38.240 s | 8.47% | 5/6 |
 
 Every run reached `pdOPT` in 35 iterations with identical reported objectives,
@@ -222,7 +222,7 @@ length, packs Cholesky coefficients in the order used by each register tile,
 and uses the QD SIMD subtraction kernel in unit-stride forward substitution.
 Each output element retains its original quad-double operation order.
 
-On the QRNG workstation (GCC 9.4, FMA build, one pinned thread per performance
+On the i9-13900K workstation (GCC 9.4, FMA build, one pinned thread per performance
 core), we ran both binaries on the same prebuilt 763-variable NPA instance.
 Wall times are medians of four alternating pairs after a warm-up pair.
 
@@ -247,7 +247,7 @@ the original order. This does not depend on NPA coefficients. The new path
 is selected for a non-nested, fixed-size OpenMP configuration requesting at
 least four threads; smaller teams retain the original scalar remainder.
 
-On the QRNG i9-13900K (GCC 9.4, FMA, pinned P-cores), the 763-variable NPA
+On the i9-13900K (GCC 9.4, FMA, pinned P-cores), the 763-variable NPA
 instance gave the following median solver-process times vs. `3d399cd`.
 Four alternating pairs followed a warm-up pair for the short runs; the
 full solve used three measured pairs. Model generation was not timed.
@@ -265,12 +265,12 @@ feasibility errors and final-state digest `21c5970a85b21214`. The update
 won all three full-solve pairs. On theta3 at eight threads the five-iteration
 run took 2.02% less time. These are hardware- and problem-specific gains;
 the one- and two-thread timing differences do not establish a speedup.
-See the [full timing table](bench/repro/results/qrng-row-tail.tsv) for controls
+See the [full timing table](bench/repro/results/i9-13900k-row-tail.tsv) for controls
 and paired wins.
 
 On arch0 at eight threads, two small series initially had slower medians
 (+0.78% over three pairs and +0.39% over ten). A separate
-[80-pair retest](bench/repro/results/qrng-arch0-row-tail-pairs.tsv) used the
+[80-pair retest](bench/repro/results/i9-13900k-arch0-row-tail-pairs.tsv) used the
 same binaries and five-iteration input, with run order randomized and
 balanced within each of 20 blocks. The geometric mean change in paired wall
 time was **−0.009%** (95% interval across blocks: **−0.085% to +0.067%**).
@@ -280,7 +280,7 @@ that every problem will run faster. The state matched in all 160 measured runs.
 All ten reproducibility fixtures matched their reference digests. The kernel
 regression compares all four QD components and column padding with the scalar
 reference, including every row tail for both AVX2 and AVX-512. AVX-512
-correctness was checked separately from QRNG timings.
+correctness was checked separately from the i9-13900K timing runs.
 
 ### Earlier SDPLIB benchmarks
 
