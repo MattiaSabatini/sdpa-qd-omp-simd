@@ -210,7 +210,7 @@ digest `21c5970a85b21214`. The updated binary won all four pairs in each row.
 The quick reproducibility battery also matched the published QD digests on
 all five cases with the repository's standard parameter file.
 
-### Experiment: partial row tiles in the Cholesky update (not promoted)
+### Partial row tiles in the Cholesky update
 
 The tiled QD matrix update can now process its last few rows in the same
 OpenMP loop as full tiles. It repeats a valid row in unused SIMD lanes and
@@ -238,12 +238,21 @@ won all three full-solve pairs. On theta3 at eight threads the five-iteration
 run took 2.02% less time. These are hardware- and problem-specific gains;
 the one- and two-thread timing differences do not establish a speedup.
 See the [full timing table](bench/repro/results/qrng-row-tail.tsv) for controls
-and paired wins. On arch0 with eight threads the candidate took 0.78% more
-time over three pairs, and 0.39% more in a second series of ten pairs
-(four wins). Since both medians were slower, this remains a local experiment,
-not a recommended replacement for main. The kernel regression compares all four QD components and
-padding with the scalar reference, including every row tail for both AVX2
-and AVX-512. AVX-512 correctness was checked separately from QRNG timings.
+and paired wins.
+
+On arch0 at eight threads, two small series initially had slower medians
+(+0.78% over three pairs and +0.39% over ten). A separate
+[80-pair retest](bench/repro/results/qrng-arch0-row-tail-pairs.tsv) used the
+same binaries and five-iteration input, with run order randomized and
+balanced within each of 20 blocks. The geometric mean change in paired wall
+time was **−0.009%** (95% interval across blocks: **−0.085% to +0.067%**).
+This is consistent with a negligible effect on that workload, not a guarantee
+that every problem will run faster. The state matched in all 160 measured runs.
+
+All ten reproducibility fixtures matched their reference digests. The kernel
+regression compares all four QD components and column padding with the scalar
+reference, including every row tail for both AVX2 and AVX-512. AVX-512
+correctness was checked separately from QRNG timings.
 
 ### Earlier SDPLIB benchmarks
 
