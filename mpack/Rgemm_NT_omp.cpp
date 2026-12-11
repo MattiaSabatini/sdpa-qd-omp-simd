@@ -131,6 +131,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <mblas_qd.h>
 /* MODIFIED from upstream (LGPL-3 4a notice), 2026-12-02, sdpa-qd-omp-simd: innermost axpy loop replaced by qd_simd::axpy, which gives the same results (see qd_simd.h). */
+/* MODIFIED from upstream (LGPL-3 4a notice), 2026-12-11: pack panels in register-tile consumption order. */
 #include "qd_simd.h"
 #include "mpack_omp_tuning.h"
 #ifdef _OPENMP
@@ -155,8 +156,10 @@ Rgemm_NT_tiled(mpackint m, mpackint n, mpackint k, const qd_real & alpha,
 {
     const long L = qd_simd::tile_rows(), NC = qd_simd::tile_cols();
     const long tiles = (long)m / L;
-    std::vector<double> T(4 * (size_t)n * (size_t)k);
-    std::vector<unsigned char> M((size_t)n * (size_t)k);
+    // Store each panel in the order consumed by gemm_nt_tile.
+    const size_t panels = ((size_t)n + NC - 1) / NC;
+    std::vector<double> T(4 * panels * NC * k);
+    std::vector<unsigned char> M(panels * NC * k);
 #ifdef _OPENMP
 #pragma omp parallel if ((double)m * (double)n * (double)k >= MPACK_OMP_MIN_GEMM_WORK && m >= 64 && !omp_in_parallel())
 #endif
@@ -167,10 +170,11 @@ Rgemm_NT_tiled(mpackint m, mpackint n, mpackint k, const qd_real & alpha,
 	for (long l = 0; l < (long)k; l++) {
 	    for (long c = 0; c < (long)n; c++) {
 		const qd_real & b = B[c + l * ldb];
-		M[c + l * n] = (b != 0.0);
+		const size_t offset = ((size_t)(c / NC) * k + l) * NC + c % NC;
+		M[offset] = (b != 0.0);
 		const qd_real t = alpha * b;
 		for (int q = 0; q < 4; q++)
-		    T[4 * (c + l * n) + q] = t[q];
+		    T[4 * offset + q] = t[q];
 	    }
 	}
 	std::vector<double> Ap(4 * (size_t)L * (size_t)k);
@@ -184,7 +188,7 @@ Rgemm_NT_tiled(mpackint m, mpackint n, mpackint k, const qd_real & alpha,
 		    for (long r = 0; r < L; r++)
 			Ap[4 * L * l + L * q + r] = A[i0 + r + l * lda][q];
 	    for (long c0 = 0; c0 < (long)n; c0 += NC)
-		qd_simd::gemm_nt_tile(k, Ap.data(), T.data() + 4 * c0, M.data() + c0, n, C + i0 + c0 * ldc, ldc, (int)std::min(NC, (long)n - c0));
+		qd_simd::gemm_nt_tile(k, Ap.data(), T.data() + 4 * (size_t)c0 * k, M.data() + (size_t)c0 * k, NC, C + i0 + c0 * ldc, ldc, (int)std::min(NC, (long)n - c0));
 	}
 #ifdef _OPENMP
 #pragma omp for schedule(static)
@@ -192,8 +196,9 @@ Rgemm_NT_tiled(mpackint m, mpackint n, mpackint k, const qd_real & alpha,
 	for (long i = L * tiles; i < (long)m; i++) {
 	    for (long c = 0; c < (long)n; c++) {
 		for (long l = 0; l < (long)k; l++) {
-		    if (M[c + l * n]) {
-			const qd_real t(T[4 * (c + l * n)], T[4 * (c + l * n) + 1], T[4 * (c + l * n) + 2], T[4 * (c + l * n) + 3]);
+		    const size_t offset = ((size_t)(c / NC) * k + l) * NC + c % NC;
+		    if (M[offset]) {
+			const qd_real t(T[4 * offset], T[4 * offset + 1], T[4 * offset + 2], T[4 * offset + 3]);
 			C[i + c * ldc] = C[i + c * ldc] + t * A[i + l * lda];
 		    }
 		}
