@@ -147,8 +147,34 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
    (qd_simd::gemm_nt_tile).  Every element of C gets the same operations in the same order
    as in the loop below -- the same temp = alpha * B, the same zero test, the statement
    C = C + temp * A for l = 0, 1, ..., k-1 -- so the result is the same; only the order in
-   which DIFFERENT elements are visited changes.  Rows that do not fill a tile run the
-   scalar statement, which gives the same result as the vector one. */
+   which DIFFERENT elements are visited changes. */
+/* MODIFIED from upstream (LGPL-3 4a notice), 2026-12-11: compute the partial
+   row tile in the same team as the full tiles. Repeat a real row in unused
+   lanes; gather and scatter only within the logical bounds of the matrices. */
+static void
+update_tail(long rows, long n, long k, const qd_real *A, long lda, qd_real *C,
+    long ldc, double *Ap, const double *T, const unsigned char *M, long L, long NC)
+{
+    for (long l = 0; l < k; ++l)
+	for (int q = 0; q < 4; ++q)
+	    for (long r = 0; r < L; ++r)
+		Ap[4*L*l + L*q + r] = A[std::min(r, rows-1) + l*lda][q];
+
+    constexpr int size2 = qd_simd::avx2::TILE_ROWS * qd_simd::avx2::TILE_COLS;
+    constexpr int size5 = qd_simd::avx512::TILE_ROWS * qd_simd::avx512::TILE_COLS;
+    qd_real block[size2 > size5 ? size2 : size5];
+    for (long c = 0; c < n; c += NC) {
+	const int cols = (int)std::min(NC, n-c);
+	for (int j = 0; j < cols; ++j)
+	    for (long r = 0; r < L; ++r)
+		block[r+j*L] = C[std::min(r, rows-1) + (c+j)*ldc];
+	qd_simd::gemm_nt_tile(k, Ap, T + 4*(size_t)c*k, M + (size_t)c*k, NC, block, L, cols);
+	for (int j = 0; j < cols; ++j)
+	    for (long r = 0; r < rows; ++r)
+		C[r+(c+j)*ldc] = block[r+j*L];
+    }
+}
+template<bool share_tail>
 static void
 Rgemm_NT_tiled(mpackint m, mpackint n, mpackint k, const qd_real & alpha,
     const qd_real * A, mpackint lda, const qd_real * B, mpackint ldb,
@@ -181,8 +207,12 @@ Rgemm_NT_tiled(mpackint m, mpackint n, mpackint k, const qd_real & alpha,
 #ifdef _OPENMP
 #pragma omp for schedule(static)
 #endif
-	for (long it = 0; it < tiles; it++) {
+	for (long it = 0; it < tiles + (share_tail && m % L != 0); it++) {
 	    const long i0 = L * it;
+	    if (it == tiles) {
+		update_tail(m-i0, n, k, A+i0, lda, C+i0, ldc, Ap.data(), T.data(), M.data(), L, NC);
+		continue;
+	    }
 	    for (long l = 0; l < (long)k; l++)
 		for (int q = 0; q < 4; q++)
 		    for (long r = 0; r < L; r++)
@@ -190,20 +220,20 @@ Rgemm_NT_tiled(mpackint m, mpackint n, mpackint k, const qd_real & alpha,
 	    for (long c0 = 0; c0 < (long)n; c0 += NC)
 		qd_simd::gemm_nt_tile(k, Ap.data(), T.data() + 4 * (size_t)c0 * k, M.data() + (size_t)c0 * k, NC, C + i0 + c0 * ldc, ldc, (int)std::min(NC, (long)n - c0));
 	}
+        if (!share_tail) {
 #ifdef _OPENMP
 #pragma omp for schedule(static)
 #endif
-	for (long i = L * tiles; i < (long)m; i++) {
-	    for (long c = 0; c < (long)n; c++) {
-		for (long l = 0; l < (long)k; l++) {
-		    const size_t offset = ((size_t)(c / NC) * k + l) * NC + c % NC;
-		    if (M[offset]) {
-			const qd_real t(T[4 * offset], T[4 * offset + 1], T[4 * offset + 2], T[4 * offset + 3]);
-			C[i + c * ldc] = C[i + c * ldc] + t * A[i + l * lda];
-		    }
-		}
-	    }
-	}
+            for (long i = L*tiles; i < (long)m; ++i)
+                for (long c = 0; c < (long)n; ++c)
+                    for (long l = 0; l < (long)k; ++l) {
+                        const size_t offset = ((size_t)(c/NC)*k + l)*NC + c%NC;
+                        if (M[offset]) {
+                            const qd_real t(T[4*offset], T[4*offset+1], T[4*offset+2], T[4*offset+3]);
+                            C[i+c*ldc] = C[i+c*ldc] + t*A[i+l*lda];
+                        }
+                    }
+        }
     }
 }
 #endif
@@ -236,7 +266,14 @@ Rgemm_NT_omp(mpackint m, mpackint n, mpackint k, qd_real alpha, qd_real * A,
 // SDPA_GEMM_TILES=0 keeps the loop below (same results, for comparisons).
     static const bool tiles = !(std::getenv("SDPA_GEMM_TILES") != NULL && std::getenv("SDPA_GEMM_TILES")[0] == '0');
     if (tiles && m >= 64 && n >= 4 && k >= 128 && qd_simd::tile_rows() > 0) {
-	Rgemm_NT_tiled(m, n, k, alpha, A, lda, B, ldb, C, ldc);
+        // Keep the original tiled loop for small teams. Select before the
+        // parallel region, so no worker tests a runtime flag in its tile loop.
+#ifdef _OPENMP
+        if (omp_get_max_threads() >= 4 && !omp_get_dynamic() && !omp_in_parallel())
+            Rgemm_NT_tiled<true>(m, n, k, alpha, A, lda, B, ldb, C, ldc);
+        else
+#endif
+            Rgemm_NT_tiled<false>(m, n, k, alpha, A, lda, B, ldb, C, ldc);
 	return;
     }
 #endif
