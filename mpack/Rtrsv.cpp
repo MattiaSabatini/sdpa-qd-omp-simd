@@ -72,7 +72,10 @@ where b and x are n element vectors and A is an n by n unit, or
 non-unit, upper or lower triangular matrix.
 */
 
+/* MODIFIED from upstream (LGPL-3 4a notice), 2026-12-11: use QD SIMD for
+   independent, contiguous updates in lower-triangular forward substitution. */
 #include <mblas_qd.h>
+#include "qd_simd.h"
 
 void
 Rtrsv(const char *uplo, const char *trans, const char *diag, mpackint n,
@@ -142,10 +145,15 @@ Rtrsv(const char *uplo, const char *trans, const char *diag, mpackint n,
 		    if (nounit)
 			x[jx] = x[jx] / A[j + j * lda];
 		    temp = x[jx];
-		    ix = jx;
-		    for (mpackint i = j + 1; i < n; i++) {
-			ix = ix + incx;
-			x[ix] = x[ix] - temp * A[i + j * lda];
+		    if (incx == 1) {
+			if (j + 1 < n)
+			    qd_simd::axmy(n - j - 1, temp, A + j * lda + j + 1, x + j + 1);
+		    } else {
+			ix = jx;
+			for (mpackint i = j + 1; i < n; i++) {
+			    ix += incx;
+			    x[ix] = x[ix] - temp * A[i + j * lda];
+			}
 		    }
 		}
 		jx = jx + incx;
